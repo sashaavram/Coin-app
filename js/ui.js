@@ -151,46 +151,75 @@ async function runSync(manual){
     toast(r.ok&&!r.added&&!r.finalized&&!r.dropped?'Up to date. No new transactions.':lines.slice(0,4).join('\n'));}}
 function autoSync(){if(syncDue())runSync(false);}
 
-/* ---------- pointer: tap, long-press (edit mode), drag ---------- */
+/* ---------- coins: tap, swipe to scroll, hold to drag, long hold for edit mode ----------
+   On a phone a finger that lands on a coin and moves right away is scrolling,
+   so the page scrolls and nothing is dragged. To move a coin you hold it still
+   for a moment (HOLD_MS): it lifts slightly and the phone taps, then it follows
+   the finger. Holding still longer (EDIT_MS) turns on edit mode, and the same
+   finger can keep going to drag the coin to a new place.
+   Touch uses touch events because only a cancelled touchmove stops iOS from
+   scrolling; a mouse uses pointer events and drags at once. */
+const HOLD_MS=170,EDIT_MS=520,SLOP=9;
 let ptr=null;
 function nodeInfo(el){return{kind:el.dataset.kind.split(' ')[0],name:el.dataset.name,el};}
-document.getElementById('homeScroll').addEventListener('pointerdown',e=>{
-  const el=e.target.closest('.node');if(!el||e.button>0)return;
+function canDragNode(info,add){return!add&&(document.body.classList.contains('editing')||info.kind==='income'||info.kind==='acct');}
+function ptrDown(target,x,y,touch){
+  const el=target.closest&&target.closest('.node');if(!el)return;
+  if(ptr)ptrEnd(x,y,true);
   const info=nodeInfo(el),add=el.classList.contains('add'),editing=document.body.classList.contains('editing');
-  const canDrag=!add&&(editing||info.kind==='income'||info.kind==='acct'); /* edit mode: any coin can be dragged to swap */
-  ptr={info,add,canDrag,x0:e.clientX,y0:e.clientY,started:false,long:false,onX:!!e.target.closest('.xbadge'),
-    timer:add||editing?null:setTimeout(()=>{if(ptr&&!ptr.started){ptr.long=true;enterEdit();}},480)};
-  if(canDrag)e.preventDefault();});
-document.addEventListener('pointermove',e=>{
-  if(!ptr)return;
+  ptr={info,add,canDrag:canDragNode(info,add),x0:x,y0:y,x,y,touch,armed:!touch,started:false,long:false,moved:false,onX:!!target.closest('.xbadge')};
+  if(touch&&ptr.canDrag)ptr.armTimer=setTimeout(()=>{if(!ptr||ptr.moved)return;
+    ptr.armed=true;el.classList.add('armed');if(navigator.vibrate)navigator.vibrate(8);},HOLD_MS);
+  if(!add&&!editing)ptr.editTimer=setTimeout(()=>{if(!ptr||ptr.moved||ptr.started)return;
+    ptr.long=true;enterEdit();
+    ptr.canDrag=canDragNode(info,false);ptr.armed=true;el.classList.add('armed');},EDIT_MS);}
+/* returns true when the move belongs to a coin drag, so the caller stops the page from scrolling */
+function ptrMove(x,y){
+  if(!ptr)return false;
+  ptr.x=x;ptr.y=y;
   if(!ptr.started){
-    if(Math.hypot(e.clientX-ptr.x0,e.clientY-ptr.y0)<9)return;
-    clearTimeout(ptr.timer);
-    if(!ptr.canDrag){ptr=null;return;}
-    ptr.started=true;
+    if(Math.hypot(x-ptr.x0,y-ptr.y0)<SLOP)return ptr.armed;
+    ptr.moved=true;clearTimeout(ptr.editTimer);
+    if(!ptr.canDrag||!ptr.armed){clearPtr();return false;} /* not held long enough: it's a scroll */
+    ptr.started=true;ptr.info.el.classList.remove('armed');
     const k=ptr.info.kind,g=document.createElement('div');g.className='drag-ghost';
     g.style.background=k==='income'?'var(--blue)':k==='acct'?'var(--yellow)':'var(--green)';
     g.innerHTML=renderIcon(k==='income'?S.incomes[ptr.info.name].icon:k==='acct'?S.accounts[ptr.info.name].icon:catIcon(ptr.info.name));
     document.body.appendChild(g);ptr.ghost=g;ptr.info.el.style.opacity=.35;requestAnimationFrame(autoScroll);}
-  ptr.x=e.clientX;ptr.y=e.clientY;
-  ptr.ghost.style.left=e.clientX+'px';ptr.ghost.style.top=e.clientY+'px';
+  ptr.ghost.style.left=x+'px';ptr.ghost.style.top=y+'px';
   $$('.node.droptarget').forEach(n=>n.classList.remove('droptarget'));
-  const t=dropAt(e.clientX,e.clientY);if(t)t.el.classList.add('droptarget');},{passive:false});
-function endPtr(e,cancel){
-  if(!ptr)return;const p=ptr;ptr=null;clearTimeout(p.timer);
-  $$('.node.droptarget').forEach(n=>n.classList.remove('droptarget'));
-  if(p.ghost){p.ghost.remove();p.info.el.style.opacity='';}
-  if(cancel||p.long)return;
+  const t=dropAt(x,y);if(t)t.el.classList.add('droptarget');
+  return true;}
+function clearPtr(){if(!ptr)return;clearTimeout(ptr.armTimer);clearTimeout(ptr.editTimer);
+  ptr.info.el.classList.remove('armed');ptr.info.el.style.opacity='';if(ptr.ghost)ptr.ghost.remove();
+  $$('.node.droptarget').forEach(n=>n.classList.remove('droptarget'));ptr=null;}
+function ptrEnd(x,y,cancel){
+  if(!ptr)return;const p=ptr;clearPtr();
+  if(cancel||(p.long&&!p.started)||(p.moved&&!p.started))return;
   const editing=document.body.classList.contains('editing');
-  if(p.started){const t=dropAt(e.clientX,e.clientY,p.info);if(!t)return;
+  if(p.started){const t=dropAt(x,y,p.info);if(!t)return;
     if(editing){swapCoins(p.info.kind,p.info.name,t.name);renderAll();}
     else openEntry(p.info,t);
     return;}
   if(p.add){openForm(p.info.kind);return;}
   if(editing){if(p.onX)confirmDelete(p.info.kind,p.info.name);else openForm(p.info.kind,p.info.name);return;}
   openDetail({type:p.info.kind,name:p.info.name});}
-document.addEventListener('pointerup',e=>endPtr(e));
-document.addEventListener('pointercancel',e=>endPtr(e,true));
+const homeEl=document.getElementById('homeScroll');
+homeEl.addEventListener('touchstart',e=>{if(e.touches.length!==1){clearPtr();return;}
+  const t=e.touches[0];ptrDown(e.target,t.clientX,t.clientY,true);},{passive:true});
+document.addEventListener('touchmove',e=>{if(!ptr||!ptr.touch)return;
+  if(e.touches.length!==1){clearPtr();return;}
+  const t=e.touches[0];
+  if(ptrMove(t.clientX,t.clientY)){if(e.cancelable)e.preventDefault();else clearPtr();}},{passive:false}); /* not cancelable: the page is already scrolling */
+document.addEventListener('touchend',e=>{if(!ptr||!ptr.touch)return;
+  const t=e.changedTouches[0];ptrEnd(t.clientX,t.clientY);
+  e.preventDefault();},{passive:false}); /* the tap is handled here, so skip the browser's own click */
+document.addEventListener('touchcancel',()=>{if(ptr&&ptr.touch)ptrEnd(0,0,true);});
+homeEl.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'||e.button>0)return;
+  ptrDown(e.target,e.clientX,e.clientY,false);if(ptr&&ptr.canDrag)e.preventDefault();});
+document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||!ptr||ptr.touch)return;ptrMove(e.clientX,e.clientY);});
+document.addEventListener('pointerup',e=>{if(e.pointerType==='touch'||!ptr||ptr.touch)return;ptrEnd(e.clientX,e.clientY);});
+document.addEventListener('pointercancel',e=>{if(e.pointerType==='touch'||!ptr||ptr.touch)return;ptrEnd(0,0,true);});
 function dropAt(x,y,src){
   const s=src||(ptr&&ptr.info);
   let el=document.elementFromPoint(x,y);el=el&&el.closest('.node');
@@ -213,8 +242,8 @@ function autoScroll(){
   if(row&&Math.abs(ptr.y-(row.getBoundingClientRect().top+50))<90){
     if(ptr.x>innerWidth-40)row.scrollLeft+=7;else if(ptr.x<40)row.scrollLeft-=7;}
   requestAnimationFrame(autoScroll);}
-const HINT_NORMAL='Drag an account onto a category to add an expense. Drag income onto an account to add income. Hold a coin to edit.';
-const HINT_EDIT='Drag a coin onto another one to swap their places. Tap a coin to edit it, or ✕ to delete.';
+const HINT_NORMAL='Hold an account for a moment, then drag it onto a category to add an expense (or hold income and drag it onto an account). Hold longer to edit. Swipe anywhere to scroll.';
+const HINT_EDIT='Hold a coin, then drag it onto another one to swap their places. Tap a coin to edit it, or ✕ to delete.';
 /* The how-to line shows until you've recorded a few things yourself, then steps aside to save room. */
 function setHint(){const h=$('#dragHint'),ed=document.body.classList.contains('editing');
   const learned=S.txns.length>=30||S.txns.filter(t=>t.uid[0]==='m').length>=3;
@@ -727,7 +756,8 @@ function openHelp(){
       <p>Everything is stored on this phone, tied to this web address. Add the app to your Home Screen (Safari → Share → Add to Home Screen) and always open it from that icon. Download a backup from Settings now and then.</p>
       <h3>Gestures</h3>
       <ul style="padding-left:20px"><li>Drag an account onto a category to record spending, income onto an account to record income, and one account onto another for a transfer.</li>
-      <li>Hold any coin to enter edit mode. There you can drag a coin onto another one to swap their places (categories, accounts and income sources), tap a coin to rename it or change its icon, or tap ✕ to delete it. Tap Done when finished.</li>
+      <li>A quick swipe always scrolls, even when it starts on a coin. To move a coin, hold it still for a moment until it lifts, then drag.</li>
+      <li>Hold any coin a little longer to enter edit mode. There you can hold a coin and drag it onto another one to swap their places (categories, accounts and income sources), tap a coin to rename it or change its icon, or tap ✕ to delete it. Tap Done when finished.</li>
       <li>Tap <b>Balance</b> at the top to choose which accounts count toward the total. An account you switch off keeps its coin and its own balance.</li>
       <li>Swipe a transaction left to delete it.</li></ul>
     </div>`;

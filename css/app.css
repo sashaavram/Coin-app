@@ -49,8 +49,9 @@ svg{display:block}
 #gridIncome .node,#gridAccounts .node{scroll-snap-align:start}
 body.collapsed #bandIncome,body.collapsed #bandAccounts{display:none}
 .node{text-align:center;position:relative;touch-action:manipulation;min-width:0}
-/* only the circle is the drag grip, so touching a name or amount still scrolls */
-.node.drag .cwrap,body.editing .node:not(.add) .cwrap{touch-action:none}
+/* a coin held still is ready to drag: it lifts a little ("scale" composes with the edit-mode wiggle) */
+.node .cwrap{transition:scale .12s ease,transform .12s ease}
+.node.armed .cwrap{scale:1.12;filter:drop-shadow(0 4px 8px rgba(0,0,0,.18))}
 .node .cname{font-size:var(--name-fs,11.5px);line-height:1.25;color:#5c6270;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 2px}
 .node .cwrap{width:var(--cs,58px);height:var(--cs,58px);margin:0 auto;position:relative;transition:transform .12s ease}
 .node .cwrap>svg{width:100%;height:100%}
