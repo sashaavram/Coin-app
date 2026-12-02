@@ -155,11 +155,12 @@ function autoSync(){if(syncDue())runSync(false);}
    On a phone a finger that lands on a coin and moves right away is scrolling,
    so the page scrolls and nothing is dragged. To move a coin you hold it still
    for a moment (HOLD_MS): it lifts slightly and the phone taps, then it follows
-   the finger. Holding still longer (EDIT_MS) turns on edit mode, and the same
-   finger can keep going to drag the coin to a new place.
+   the finger, however long it was held. Edit mode only starts when a coin is
+   held still for EDIT_MS and then let go without moving, so a slow start to a
+   drag can never turn it into a reorder.
    Touch uses touch events because only a cancelled touchmove stops iOS from
    scrolling; a mouse uses pointer events and drags at once. */
-const HOLD_MS=170,EDIT_MS=520,SLOP=9;
+const HOLD_MS=170,EDIT_MS=600,SLOP=9;
 let ptr=null;
 function nodeInfo(el){return{kind:el.dataset.kind.split(' ')[0],name:el.dataset.name,el};}
 function canDragNode(info,add){return!add&&(document.body.classList.contains('editing')||info.kind==='income'||info.kind==='acct');}
@@ -171,8 +172,7 @@ function ptrDown(target,x,y,touch){
   if(touch&&ptr.canDrag)ptr.armTimer=setTimeout(()=>{if(!ptr||ptr.moved)return;
     ptr.armed=true;el.classList.add('armed');if(navigator.vibrate)navigator.vibrate(8);},HOLD_MS);
   if(!add&&!editing)ptr.editTimer=setTimeout(()=>{if(!ptr||ptr.moved||ptr.started)return;
-    ptr.long=true;enterEdit();
-    ptr.canDrag=canDragNode(info,false);ptr.armed=true;el.classList.add('armed');},EDIT_MS);}
+    ptr.long=true;el.classList.add('armed');},EDIT_MS);} /* edit mode starts on release, see ptrEnd */
 /* returns true when the move belongs to a coin drag, so the caller stops the page from scrolling */
 function ptrMove(x,y){
   if(!ptr)return false;
@@ -195,10 +195,11 @@ function clearPtr(){if(!ptr)return;clearTimeout(ptr.armTimer);clearTimeout(ptr.e
   $$('.node.droptarget').forEach(n=>n.classList.remove('droptarget'));ptr=null;}
 function ptrEnd(x,y,cancel){
   if(!ptr)return;const p=ptr;clearPtr();
-  if(cancel||(p.long&&!p.started)||(p.moved&&!p.started))return;
+  if(cancel||(p.moved&&!p.started))return;
+  if(p.long&&!p.started){enterEdit();return;} /* held still, then let go: edit mode */
   const editing=document.body.classList.contains('editing');
   if(p.started){const t=dropAt(x,y,p.info);if(!t)return;
-    if(editing){swapCoins(p.info.kind,p.info.name,t.name);renderAll();}
+    if(editing&&t.kind===p.info.kind){swapCoins(p.info.kind,p.info.name,t.name);renderAll();}
     else openEntry(p.info,t);
     return;}
   if(p.add){openForm(p.info.kind);return;}
@@ -225,7 +226,8 @@ function dropAt(x,y,src){
   let el=document.elementFromPoint(x,y);el=el&&el.closest('.node');
   if(!el||el.classList.contains('add')||!s)return null;
   const d=nodeInfo(el);
-  if(document.body.classList.contains('editing'))return d.kind===s.kind&&d.name!==s.name?d:null; /* swap within the same row type */
+  /* edit mode: a coin dropped on another of its own kind swaps places; anything else records money as usual */
+  if(document.body.classList.contains('editing')&&d.kind===s.kind)return d.name!==s.name?d:null;
   if(s.kind==='income')return d.kind==='acct'?d:null;
   if(s.kind==='acct')return d.kind==='cat'||(d.kind==='acct'&&d.name!==s.name)?d:null;
   return null;}
@@ -242,7 +244,7 @@ function autoScroll(){
   if(row&&Math.abs(ptr.y-(row.getBoundingClientRect().top+50))<90){
     if(ptr.x>innerWidth-40)row.scrollLeft+=7;else if(ptr.x<40)row.scrollLeft-=7;}
   requestAnimationFrame(autoScroll);}
-const HINT_NORMAL='Hold an account for a moment, then drag it onto a category to add an expense (or hold income and drag it onto an account). Hold longer to edit. Swipe anywhere to scroll.';
+const HINT_NORMAL='Hold an account for a moment, then drag it onto a category to add an expense (or hold income and drag it onto an account). To edit, hold a coin and let go without moving. Swipe anywhere to scroll.';
 const HINT_EDIT='Hold a coin, then drag it onto another one to swap their places. Tap a coin to edit it, or ✕ to delete.';
 /* The how-to line shows until you've recorded a few things yourself, then steps aside to save room. */
 function setHint(){const h=$('#dragHint'),ed=document.body.classList.contains('editing');
@@ -780,7 +782,7 @@ function openHelp(){
       <h3>Gestures</h3>
       <ul style="padding-left:20px"><li>Drag an account onto a category to record spending, income onto an account to record income, and one account onto another for a transfer.</li>
       <li>A quick swipe always scrolls, even when it starts on a coin. To move a coin, hold it still for a moment until it lifts, then drag.</li>
-      <li>Hold any coin a little longer to enter edit mode. There you can hold a coin and drag it onto another one to swap their places (categories, accounts and income sources), tap a coin to rename it or change its icon, or tap ✕ to delete it. Tap Done when finished.</li>
+      <li>To enter edit mode, hold any coin still for about half a second and let go without moving. There you can hold a coin and drag it onto another one of the same kind to swap their places (categories, accounts and income sources), tap a coin to rename it or change its icon, or tap ✕ to delete it. Tap Done when finished.</li>
       <li>Tap <b>Balance</b> at the top to choose which accounts count toward the total. An account you switch off keeps its coin and its own balance.</li>
       <li>Swipe a transaction left to delete it.</li></ul>
     </div>`;
