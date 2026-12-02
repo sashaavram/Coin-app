@@ -293,17 +293,19 @@ function openEntry(src,dst){
         <div class="row"><button class="k" data-k="1">1</button><button class="k" data-k="2">2</button><button class="k" data-k="3">3</button><button class="k op" data-k="−">−</button></div>
         <div class="row"><button class="k" data-k="4">4</button><button class="k" data-k="5">5</button><button class="k" data-k="6">6</button><button class="k op" data-k="×">×</button></div>
         <div class="row"><button class="k" data-k="7">7</button><button class="k" data-k="8">8</button><button class="k" data-k="9">9</button><button class="k op" data-k="÷">÷</button></div>
-        <div class="row"><button class="k" data-k=".">,</button><button class="k" data-k="0">0</button><button class="k" data-k="del">←</button><button class="k op" data-k="=">=</button></div>
+        <div class="row"><button class="k" data-k=".">.</button><button class="k" data-k="0">0</button><button class="k" data-k="del">←</button><button class="k op" data-k="=">=</button></div>
       </div>
       <div class="whenbar"><button data-d="${yest}">Yesterday</button><button data-d="${today()}">Today</button>
-        <label class="cal">${ic('cal')}<input type="date" id="eDate" value="${date}"></label></div>`;
+        <button class="cal" data-a="cal" aria-label="Pick a date">${ic('cal')}</button></div>`;
     const show=()=>{const d=el.querySelector('#eDisp');d.classList.toggle('zero',!expr);
-      d.querySelector('.amt').textContent=(expr||'0').replace(/\./g,',');
+      d.querySelector('.amt').textContent=expr||'0';
       el.querySelectorAll('.whenbar [data-d]').forEach(b=>b.classList.toggle('on',b.dataset.d===date));
+      const other=date!==today()&&date!==yest,cal=el.querySelector('[data-a=cal]');
+      cal.classList.toggle('on',other);cal.innerHTML=other?esc(shortDate(date)):ic('cal');
       el.querySelector('[data-a=note]').classList.toggle('on',!!note);};
     show();
     el.querySelector('#eNote').oninput=e=>{note=e.target.value;show();};
-    el.querySelector('#eDate').onchange=e=>{if(e.target.value){date=e.target.value;show();}};
+    el.querySelector('[data-a=cal]').onclick=()=>datePicker(date,d=>{date=d;show();});
     el.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{date=b.dataset.d;show();});
     el.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
       const ops='+−×÷';
@@ -347,17 +349,32 @@ function rowHTML(t,ctx){
     <div class="tl"><div class="ta">${esc(top)}</div><div class="tc">${esc(main)}</div>${sub?`<div class="tp">${esc(sub)}</div>`:''}</div>
     <div class="tr"><div class="tv num ${cls}">${v>0?'+':v<0?'-':''}${fmt(t.amount,t.cur)}</div>${t.pend?'<div class="tn pend">pending</div>':''}${noteTxt?`<div class="tn">${esc(noteTxt)}</div>`:''}</div>
   </div></div>`;}
+/* Transactions newest first, grouped by day, with a header and total for each month.
+   Month totals are worked out over the whole list, so a month that is only partly
+   shown so far still shows its full total. */
+function monthTotalHTML(list,ctx){
+  const cur=domCur(list),c=list.filter(t=>(t.cur||'USD')===cur);
+  const exp=c.filter(t=>t.kind==='exp').reduce((s,t)=>s+t.amount,0),inc=c.filter(t=>t.kind==='inc').reduce((s,t)=>s+t.amount,0);
+  const r=v=>Math.round(v*100)/100;
+  if(ctx&&ctx.type==='acct'){const v=r(c.reduce((s,t)=>s+txnSigned(t,ctx),0));return`<span class="num ${v<0?'neg':'pos'}">${v>0?'+':v<0?'-':''}${fmt(v,cur)}</span>`;}
+  if(ctx&&ctx.type==='income')return`<span class="num pos">+${fmt(r(inc),cur)}</span>`;
+  return`<span class="num neg">-${fmt(r(exp),cur)}</span>`+(!ctx&&inc?` <span class="num pos">+${fmt(r(inc),cur)}</span>`:'');}
 function dayListHTML(tx,ctx,limit){
-  if(!tx.length)return'<div class="empty">No transactions in this period.</div>';
-  let h='',day=null,dayTx=[];
+  if(!tx.length)return'<div class="empty">No transactions yet.</div>';
+  const byMonth={};for(const t of tx)(byMonth[t.date.slice(0,7)]=byMonth[t.date.slice(0,7)]||[]).push(t);
+  let h='',day=null,mon=null,dayTx=[];
   const flush=()=>{if(!day)return;
     const cur=domCur(dayTx);
     const exp=dayTx.filter(t=>t.kind==='exp'&&(t.cur||'USD')===cur).reduce((s,t)=>s+t.amount,0);
     h+=`<div class="dayhead">${dayLabel(day)}</div><div class="dayblock">${dayTx.map(t=>rowHTML(t,ctx)).join('')}
-      ${dayTx.length>1&&exp?`<div class="daytotal"><div class="v num">-${fmt(exp,cur)}<small>total</small></div></div>`:''}</div>`;};
-  for(const t of tx.slice(0,limit||tx.length)){if(t.date!==day){flush();day=t.date;dayTx=[];}dayTx.push(t);}
+      ${dayTx.length>1&&exp?`<div class="daytotal"><div class="v num">-${fmt(Math.round(exp*100)/100,cur)}<small>total</small></div></div>`:''}</div>`;};
+  for(const t of tx.slice(0,limit||tx.length)){
+    if(t.date!==day){flush();day=t.date;dayTx=[];
+      const m=t.date.slice(0,7);
+      if(m!==mon){mon=m;h+=`<div class="monthhead"><span>${new Date(m+'-15T12:00:00').toLocaleString('en-US',{month:'long',year:'numeric'})}</span><span>${monthTotalHTML(byMonth[m],ctx)}</span></div>`;}}
+    dayTx.push(t);}
   flush();
-  if(limit&&tx.length>limit)h+=`<button class="more" data-more>Show ${Math.min(300,tx.length-limit)} more</button>`;
+  if(limit&&tx.length>limit)h+=`<button class="more" data-more>Show earlier transactions</button>`;
   return h;}
 function wireRows(host,onMore){
   host.querySelectorAll('.trow').forEach(row=>{
@@ -378,7 +395,12 @@ function wireRows(host,onMore){
       row.classList.add('gone');row.innerHTML=`<div class="tin">Transaction deleted<button class="undo">Cancel</button></div>`;
       row.querySelector('.undo').onclick=ev=>{ev.stopPropagation();undo();renderAll();};
       setTimeout(()=>{if(row.isConnected&&row.classList.contains('gone')){row.style.transition='opacity .3s';row.style.opacity=0;setTimeout(()=>renderAll(),300);}},4000);};});
-  const m=host.querySelector('[data-more]');if(m)m.onclick=onMore;}
+  /* load earlier transactions by themselves as the end of the list scrolls into view */
+  const m=host.querySelector('[data-more]');if(!m)return;
+  m.onclick=onMore;
+  if('IntersectionObserver'in window){const io=new IntersectionObserver(es=>{
+      if(es.some(e=>e.isIntersecting)&&m.isConnected){io.disconnect();onMore();}},
+    {root:host.closest('.scroll'),rootMargin:'0px 0px 400px 0px'});io.observe(m);}}
 function deleteTxn(t){
   const i=S.txns.indexOf(t);if(i<0)return()=>{};
   S.txns.splice(i,1);
@@ -400,13 +422,14 @@ function openTxnSheet(t){
     <div class="tsub">${esc(sub)} · ${new Date(t.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}${t.pend?' · pending':t.uid[0]==='s'||t.uid2?' · from bank':''}</div>
     ${t.pend?'<div class="pendnote">Pending at the bank. The amount can still change (a tip, a hold being adjusted). It updates itself when the charge posts, and keeps this category and comment.</div>':''}
     <label>Comment</label><input id="tCmt" placeholder="Add a note…" value="${esc(t.note&&t.note!==t.payee?t.note:'')}">
-    <label>Date</label><input id="tDate" type="date" value="${t.date}">
+    <label>Date</label><button class="datebtn" id="tDate">${esc(longDate(t.date))}</button>
     ${t.kind==='exp'?`<label>Category${t.payee&&t.payee!==t.cat?' · this payee will follow':''}</label><div class="catpick">${orderedCats().map(n=>
       `<button data-c="${esc(n)}" class="${n===t.cat?'on':''}"><div class="cc">${renderIcon(catIcon(n))}</div><div class="cn">${esc(n)}</div></button>`).join('')}</div>`:''}
     <div class="row2"><button class="del" id="tDel">Delete</button><button id="tDone">Done</button></div></div>`,{close:()=>commit()});
-  let done=false;
+  let done=false,newDate=t.date;
+  ov.querySelector('#tDate').onclick=()=>datePicker(newDate,d=>{newDate=d;ov.querySelector('#tDate').textContent=longDate(d);});
   const commit=()=>{if(done)return;done=true;
-    const c=ov.querySelector('#tCmt').value.trim(),d=ov.querySelector('#tDate').value;
+    const c=ov.querySelector('#tCmt').value.trim(),d=newDate;
     let ch=false;
     if(c!==(t.note&&t.note!==t.payee?t.note:'')){t.note=c;ch=true;}
     if(d&&d!==t.date){t.date=d;sortTxns();ch=true;}
@@ -465,8 +488,8 @@ function openDetail(sel){
         <span style="display:flex;gap:2px;align-items:center"><button data-a="prev" style="padding:2px 10px">‹</button><b style="font-weight:500">${periodLabel(type,anc)}</b><button data-a="next" style="padding:2px 10px">›</button></span></div>
         <div class="chart">${barChart(per.map(p=>p.lbl),[{values:vals,color:sel.type==='cat'?'#f3374a':sel.type==='income'?'#2dca73':v=>v<0?'#f3374a':'#2dca73'}],{budget})}</div></div>
       ${sel.type==='acct'?`<div class="totalrow"><span class="k">Balance</span><span class="v num">${fmtS(ent.balance,ent.currency)}</span></div>`:''}
-      <div class="totalrow"><span class="k">Total</span>${budget?`<span class="num" style="margin-right:14px">budget ${fmt(Math.round(budget),cur)}</span>`:''}<span class="v num" style="color:${sel.type==='cat'&&budget&&total>budget?'var(--red)':''}">${sel.type==='acct'?fmtS(Math.round(total*100)/100,cur):fmt(total,cur)}</span></div>
-      <div class="list">${dayListHTML(tx,sel,limit)}</div><div style="height:40px"></div></div>`;
+      <div class="totalrow"><span class="k">Total · ${esc(periodLabel(type,anc))}</span>${budget?`<span class="num" style="margin-right:14px">budget ${fmt(Math.round(budget),cur)}</span>`:''}<span class="v num" style="color:${sel.type==='cat'&&budget&&total>budget?'var(--red)':''}">${sel.type==='acct'?fmtS(Math.round(total*100)/100,cur):fmt(total,cur)}</span></div>
+      <div class="list">${dayListHTML(all.filter(t=>t.date<=r.end),sel,limit)}</div><div style="height:40px"></div></div>`;
     el.querySelector('.scroll').scrollTop=st;
     el.querySelector('.back').onclick=()=>popPage(page);
     el.querySelector('.chip').onclick=()=>popPage(page);
@@ -502,7 +525,7 @@ function openFeed(){
         <div class="chart">${barChart(per.map(p=>p.lbl),series)}</div></div>
       <div class="sumrows"><div class="sumrow exp"><span class="k">Expenses</span><span class="v num">${fmt(exp,cur)}</span></div>
         <div class="sumrow inc"><span class="k">Income</span><span class="v num">${fmt(inc,cur)}</span></div></div>
-      <div class="list">${dayListHTML(tx,null,limit)}</div></div>
+      <div class="list">${dayListHTML(all.filter(t=>t.date<=r.end),null,limit)}</div></div>
       <div class="foot"><div><div class="v num" style="color:${inc-exp<0?'var(--red)':'var(--green)'}">${fmtS(Math.round((inc-exp)*100)/100,cur)}</div><small style="text-align:left">balance</small></div>
         <div><div class="v num" style="color:var(--red)">-${fmt(exp,cur)}</div><small style="text-align:right">total</small></div></div>`;
     el.querySelector('.scroll').scrollTop=st;
@@ -764,6 +787,41 @@ function openHelp(){
     el.querySelector('.back').onclick=()=>popPage(page);});}
 
 /* ---------- sheets, alerts, toast ---------- */
+/* ---------- date wheels ----------
+   Day, month and year wheels like the iPhone's own picker: flick each wheel,
+   it snaps to a value, and the middle row is the chosen date. Tapping a value
+   scrolls it to the middle. Days past the end of the month are greyed and the
+   day wheel moves back to the last valid day. */
+const MONTH_NAMES=['January','February','March','April','May','June','July','August','September','October','November','December'];
+function shortDate(iso){return new Date(iso+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'});}
+function longDate(iso){return new Date(iso+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});}
+function datePicker(iso,cb){
+  const IH=36,d0=new Date((iso||today())+'T12:00:00'),thisYear=new Date().getFullYear();
+  let y=d0.getFullYear(),m=d0.getMonth(),d=d0.getDate();
+  const years=[];for(let i=Math.min(y,thisYear-15);i<=Math.max(y,thisYear+1);i++)years.push(i);
+  const ov=overlay(`<div class="wsheet"><div class="wtop"><button data-a="x" aria-label="Cancel">${ic('close')}</button>
+      <button data-a="ok" class="ok" aria-label="Done">${ic('check',2)}</button></div>
+    <div class="wheels"><div class="wband"></div>
+      <div class="wcol" data-c="d"></div><div class="wcol wide" data-c="m"></div><div class="wcol" data-c="y"></div></div></div>`);
+  const cols={d:ov.querySelector('[data-c=d]'),m:ov.querySelector('[data-c=m]'),y:ov.querySelector('[data-c=y]')};
+  const fill=(col,items)=>col.innerHTML=`<div class="wpad"></div>${items.map(x=>`<div class="wit">${x}</div>`).join('')}<div class="wpad"></div>`;
+  fill(cols.d,Array.from({length:31},(_,i)=>i+1));fill(cols.m,MONTH_NAMES);fill(cols.y,years);
+  const idx=col=>Math.max(0,Math.min(col.querySelectorAll('.wit').length-1,Math.round(col.scrollTop/IH)));
+  const dim=()=>new Date(years[idx(cols.y)],idx(cols.m)+1,0).getDate();
+  const mark=()=>{for(const col of Object.values(cols)){const i=idx(col);col.querySelectorAll('.wit').forEach((e,j)=>e.classList.toggle('on',j===i));}
+    const n=dim();cols.d.querySelectorAll('.wit').forEach((e,j)=>e.classList.toggle('off',j>=n));};
+  const settle=()=>{const n=dim();if(idx(cols.d)>=n)cols.d.scrollTo({top:(n-1)*IH,behavior:'smooth'});};
+  cols.d.scrollTop=(d-1)*IH;cols.m.scrollTop=m*IH;cols.y.scrollTop=years.indexOf(y)*IH;mark(); /* the sheet is already on the page, so set the wheels now */
+  let tmr;
+  for(const col of Object.values(cols)){
+    col.addEventListener('scroll',()=>{mark();clearTimeout(tmr);tmr=setTimeout(settle,140);},{passive:true});
+    col.addEventListener('click',e=>{const it=e.target.closest('.wit');if(!it)return;
+      col.scrollTo({top:[...col.querySelectorAll('.wit')].indexOf(it)*IH,behavior:'smooth'});});}
+  ov.querySelector('[data-a=x]').onclick=()=>ov.remove();
+  ov.querySelector('[data-a=ok]').onclick=()=>{
+    y=years[idx(cols.y)];m=idx(cols.m);d=Math.min(idx(cols.d)+1,dim());
+    ov.remove();cb(isoDay(new Date(y,m,d,12)));};}
+
 function overlay(html,opts={}){
   const ov=document.createElement('div');ov.className='ov'+(opts.center?' center':'');ov.innerHTML=html;
   ov.addEventListener('click',e=>{if(e.target===ov&&!opts.modal){if(opts.close)opts.close();ov.remove();}});
