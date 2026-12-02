@@ -35,7 +35,7 @@ function dayLabel(d){const t=today(),y=isoDay(new Date(Date.now()-86400000));
 function coinSVG(frac,color,base){
   const id='c'+Math.random().toString(36).slice(2,8);
   const h=58*Math.min(Math.max(frac,0),1);
-  return`<svg width="58" height="58" viewBox="0 0 58 58"><defs><clipPath id="${id}"><rect x="0" y="${58-h}" width="58" height="${h}"/></clipPath></defs>
+  return`<svg viewBox="0 0 58 58"><defs><clipPath id="${id}"><rect x="0" y="${58-h}" width="58" height="${h}"/></clipPath></defs>
     <circle cx="29" cy="29" r="29" fill="${base||'var(--coin)'}"/><circle cx="29" cy="29" r="29" fill="${color}" clip-path="url(#${id})"/></svg>`;}
 function nodeHTML(kind,name,icon,coin,amt,bud,extraCls){
   return`<div class="node ${kind} ${extraCls||''}" data-kind="${kind}" data-name="${esc(name)}">
@@ -89,7 +89,49 @@ function renderHome(){
   if(none)$('#homeEmpty').innerHTML=`Connect your bank and every card's transactions will show up here by themselves.<br>
     <button class="btn" onclick="openSettings()">Connect bank</button>`;
   setHint();
-  renderSyncDot();}
+  renderSyncDot();
+  fitHome();}
+
+/* ---------- fit the home screen to the phone ----------
+   Pick the number of columns (4 or 5) and the coin size so that income,
+   accounts and every category fit on one screen without scrolling. Text
+   shrinks a little with the coins. If even the smallest size can't fit
+   (a very long list of categories), the page scrolls as before. */
+const FIT={minCoin:40,maxCoin:58};
+function fitHome(){
+  const hs=$('#homeScroll'),root=document.documentElement.style;
+  if(!hs||!hs.clientHeight)return;
+  if(document.body.classList.contains('editing'))return; /* keep sizes steady while coins are being moved */
+  const collapsed=document.body.classList.contains('collapsed');
+  const nCats=$('#gridCats').children.length;
+  const hintH=$('#dragHint').classList.contains('hidden')?0:$('#dragHint').offsetHeight;
+  const emptyH=$('#homeEmpty').classList.contains('hidden')?0:$('#homeEmpty').offsetHeight;
+  const avail=hs.clientHeight-hintH-emptyH-$('.homepad').offsetHeight-2;
+  const bands=collapsed?1:3,hasBud=!!$('#gridCats .cbud'),hasSub=!!$('#gridAccounts .cbud');
+  let best=null;
+  for(const cols of[4,5]){
+    const width=hs.clientWidth-8,colW=width/cols;
+    const catRows=Math.ceil(nCats/cols),rows=catRows+(collapsed?0:2);
+    for(let cs=FIT.maxCoin;cs>=FIT.minCoin;cs--){
+      const k=cs/58,nameFs=Math.max(10,11.5*Math.min(1,k+.08)),amtFs=Math.max(10.5,12.5*Math.min(1,k+.08)),budFs=Math.max(9.5,11*Math.min(1,k+.1));
+      const gap=Math.round(Math.max(6,12*k)),pad=Math.round(Math.max(6,12*k));
+      const textTop=nameFs*1.25+4,textAmt=amtFs*1.25+4,textBud=budFs*1.2;
+      const catRowH=cs+textTop+textAmt+(hasBud?textBud:0),topRowH=cs+textTop+textAmt+(hasSub?textBud:0);
+      const need=bands*(pad*2-2+1)+catRows*catRowH+(catRows-1)*gap+(collapsed?0:2*topRowH);
+      if(cs+8>colW)continue;
+      /* prefer 4 columns; switch to 5 only when 4 would need much smaller coins */
+      if(need<=avail){const score=cs-(cols===5?6:0);
+        if(!best||score>best.score)best={cols,cs,nameFs,amtFs,budFs,gap,pad,score};break;}}}
+  if(!best){const cols=nCats>16?5:4;best={cols,cs:FIT.minCoin+2,nameFs:10,amtFs:10.5,budFs:9.5,gap:8,pad:8};}
+  root.setProperty('--cols',best.cols);root.setProperty('--cs',best.cs+'px');
+  root.setProperty('--name-fs',best.nameFs.toFixed(1)+'px');root.setProperty('--amt-fs',best.amtFs.toFixed(1)+'px');
+  root.setProperty('--bud-fs',best.budFs.toFixed(1)+'px');root.setProperty('--row-gap',best.gap+'px');root.setProperty('--band-pad',best.pad+'px');
+  /* names keep one size and end in "..." when long; an amount shrinks instead, so a number is never cut */
+  for(const el of $$('#homeScroll .camt')){el.style.fontSize='';
+    let fs=parseFloat(getComputedStyle(el).fontSize);
+    while(el.scrollWidth>el.clientWidth+.5&&fs>8.5){fs-=.5;el.style.fontSize=fs+'px';}}}
+let fitTimer;
+window.addEventListener('resize',()=>{clearTimeout(fitTimer);fitTimer=setTimeout(fitHome,120);});
 
 let syncErr='';
 function renderSyncDot(busy){
@@ -173,8 +215,10 @@ function autoScroll(){
   requestAnimationFrame(autoScroll);}
 const HINT_NORMAL='Drag an account onto a category to add an expense. Drag income onto an account to add income. Hold a coin to edit.';
 const HINT_EDIT='Drag a coin onto another one to swap their places. Tap a coin to edit it, or ✕ to delete.';
+/* The how-to line shows until you've recorded a few things yourself, then steps aside to save room. */
 function setHint(){const h=$('#dragHint'),ed=document.body.classList.contains('editing');
-  h.textContent=ed?HINT_EDIT:HINT_NORMAL;h.classList.toggle('hidden',!ed&&!S.txns.length&&!S.accessUrl);}
+  const learned=S.txns.length>=30||S.txns.filter(t=>t.uid[0]==='m').length>=3;
+  h.textContent=ed?HINT_EDIT:HINT_NORMAL;h.classList.toggle('hidden',!ed&&(learned||(!S.txns.length&&!S.accessUrl)));}
 /* Swap the positions of two coins of the same kind. Categories carry an explicit
    order; accounts and income sources are shown in the order they are stored. */
 function swapCoins(kind,a,b){
@@ -741,7 +785,7 @@ async function checkUpdate(manual){
 $('#menuBtn').innerHTML=ic('menu',2);$('#collapseBtn').innerHTML=ic('up',2);
 $('#menuBtn').onclick=openDrawer;$('#drawerBg').onclick=closeDrawer;
 $('#collapseBtn').onclick=function(){document.body.classList.toggle('collapsed');
-  this.firstElementChild.style.transform=document.body.classList.contains('collapsed')?'rotate(180deg)':'';};
+  this.firstElementChild.style.transform=document.body.classList.contains('collapsed')?'rotate(180deg)':'';fitHome();};
 $('#prevP').onclick=()=>{anchor=shiftPeriod(S.prefs.period,anchor,-1);renderHome();};
 $('#nextP').onclick=()=>{anchor=shiftPeriod(S.prefs.period,anchor,1);renderHome();};
 $('#periodLbl').onclick=()=>periodSheet(S.prefs.period,t=>{S.prefs.period=t;anchor=new Date();save();renderAll();});
