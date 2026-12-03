@@ -300,7 +300,8 @@ function openEntry(src,dst){
       <div class="whenbar"><button data-d="${yest}">Yesterday</button><button data-d="${today()}">Today</button>
         <button class="cal" data-a="cal" aria-label="Pick a date">${ic('cal')}</button></div>`;
     const show=()=>{const d=el.querySelector('#eDisp');d.classList.toggle('zero',!expr);
-      d.querySelector('.amt').textContent=expr||'0';
+      const a=d.querySelector('.amt');a.textContent=expr||'0';
+      a.style.fontSize=Math.max(22,Math.min(40,40*10/Math.max(10,a.textContent.length)))+'px';
       el.querySelectorAll('.whenbar [data-d]').forEach(b=>b.classList.toggle('on',b.dataset.d===date));
       const other=date!==today()&&date!==yest,cal=el.querySelector('[data-a=cal]');
       cal.classList.toggle('on',other);cal.innerHTML=other?esc(shortDate(date)):ic('cal');
@@ -308,7 +309,8 @@ function openEntry(src,dst){
     show();
     el.querySelector('#eNote').oninput=e=>{note=e.target.value;show();};
     el.querySelector('[data-a=cal]').onclick=()=>datePicker(date,d=>{date=d;show();});
-    el.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{date=b.dataset.d;show();});
+    /* Yesterday / Today pick the day and, once an amount is typed, save straight away */
+    el.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{date=b.dataset.d;show();if(calc(expr)>0)saveEntry();});
     el.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const k=b.dataset.k;
       const ops='+−×÷';
       if(k==='del')expr=expr.slice(0,-1);
@@ -322,14 +324,18 @@ function openEntry(src,dst){
     el.querySelector('[data-a=last]').onclick=()=>{const last=S.txns.find(t=>t.kind===kind&&(kind==='exp'?t.cat===to&&t.acct===from:kind==='inc'?t.src===from:t.from===from&&t.to===to));
       if(last){expr=String(last.amount);if(!note&&last.note)note=last.note;el.querySelector('#eNote').value=note;show();}else toast('Nothing to repeat yet.');};
     el.querySelector('[data-a=x]').onclick=()=>popPage(page);
-    el.querySelector('[data-a=ok]').onclick=()=>{
+    let saved=false;
+    function saveEntry(){
+      if(saved)return;
       const amt=calc(expr);
       if(!(amt>0)){alertBox('Enter an amount','Type how much on the keypad.');return;}
+      saved=true;
       const uid=newUid(),n=note.trim();let t;
       if(kind==='inc'){t={uid,date,kind,amount:amt,src:from,acct:to,payee:from,note:n,cur};adjBal(to,amt);}
       else if(kind==='exp'){t={uid,date,kind,amount:amt,cat:to,acct:from,payee:to,note:n,cur};adjBal(from,-amt);}
       else{t={uid,date,kind,amount:amt,from,to,payee:'Transfer',note:n,cur};adjBal(from,-amt);adjBal(to,amt);}
-      S.seenIds[uid]=1;S.txns.push(t);sortTxns();save();popPage(page);renderAll();};
+      S.seenIds[uid]=1;S.txns.push(t);sortTxns();save();popPage(page);renderAll();}
+    el.querySelector('[data-a=ok]').onclick=saveEntry;
   },{up:true});
   page._noRerender=true;}
 function adjBal(name,delta){const a=S.accounts[name];if(a)a.balance=Math.round((a.balance+delta)*100)/100;}
