@@ -28,19 +28,36 @@ async function sfGet(q){const{auth,base,path}=splitAccess(S.accessUrl);
   return resp.json();}
 
 /* The bridge recommends asking for at most 45 days at a time, so longer
-   ranges are fetched in windows and merged per account. */
+   ranges are fetched in windows and merged per account.
+   Protocol version 2 is requested: it names the bank connection behind every
+   account and every error (errlist with conn_id / account_id), so a bank that
+   needs attention can be pointed out. A server still answering in version 1
+   (errors as plain strings, org on each account) is handled the same way. */
 const WINDOW_DAYS=45;
 async function sfFetchRange(start,end,pending){
   const wins=[];for(let e=end;e>start;){const s=Math.max(start,e-WINDOW_DAYS*86400);wins.unshift([s,e]);e=s;}
-  const out={errors:[],accounts:[]},byId={};
+  const out={errors:[],accounts:[],connections:{}},byId={},seenErr=new Set();
   for(const[s,e]of wins){
-    const p=await sfGet(`/accounts?start-date=${s}&end-date=${e}`+(pending?'&pending=1':''));
-    for(const m of p.errors||[])if(!out.errors.includes(m))out.errors.push(m);
+    const p=await sfGet(`/accounts?version=2&start-date=${s}&end-date=${e}`+(pending?'&pending=1':''));
+    for(const c of p.connections||[])out.connections[c.conn_id]=c;
+    const errs=(p.errlist||[]).concat((p.errors||[]).map(msg=>({code:'gen.',msg})));
+    for(const er of errs){const k=[er.code,er.msg,er.conn_id,er.account_id].join('|');
+      if(er.msg&&!seenErr.has(k)){seenErr.add(k);out.errors.push(er);}}
     for(const a of p.accounts||[]){
       if(!byId[a.id]){byId[a.id]={...a,transactions:[]};out.accounts.push(byId[a.id]);}
       const prev=byId[a.id].transactions;
       Object.assign(byId[a.id],a,{transactions:prev.concat(a.transactions||[])});}}
   return out;}
+/* the bank's name for an account: version 2 keeps it on the connection, version 1 on the account */
+function sfOrgName(a,conns){const c=a.conn_id&&conns[a.conn_id];
+  return(a.org&&a.org.name)||(c&&(c.org_name||c.name))||'';}
+/* one readable line per problem, naming the bank and account it is about */
+function sfErrorText(er,conns){
+  const c=er.conn_id&&conns[er.conn_id],a=er.account_id&&S.sfAccounts[er.account_id];
+  const who=[c&&(c.org_name||c.name),a&&a.name].filter(Boolean).join(' · ');
+  const hint=/^con\.auth/.test(er.code||'')?' Open SimpleFIN Bridge and log in to this bank again.':'';
+  const msg=/[.!?]$/.test(er.msg.trim())?er.msg.trim():er.msg.trim()+'.';
+  return(who?who+': ':'')+msg+hint;}
 
 /* ---- account linking ---- */
 const CREDIT_RE=/credit|card|amex|american express|visa|mastercard|discover|sapphire|freedom|platinum|gold card/i;
@@ -192,9 +209,13 @@ async function syncNow(opts={}){
     const pendById={};
     for(const x of S.txns)if(x.pend){const f=bankField(x);if(f)pendById[x[f]]=x;}
     const rows=[],batch=new Set(),fetched=new Set(),fresh={};
+    const conns=data.connections||{};
     for(const a of(data.accounts||[])){
-      const org=a.org&&a.org.name||'',bdate=a['balance-date']||now;
-      S.sfAccounts[a.id]={name:a.name||'',org,balance:parseFloat(a.balance||'0'),currency:a.currency||'USD',seen:Date.now(),bdate};
+      const org=sfOrgName(a,conns),bdate=a['balance-date']||now,txs=a.transactions||[];
+      /* what this bank account sent this time, for the status list in Settings */
+      const lastTx=txs.reduce((m,t)=>Math.max(m,t.transacted_at||t.posted||0),0);
+      S.sfAccounts[a.id]={name:a.name||'',org,conn:a.conn_id||'',balance:parseFloat(a.balance||'0'),currency:a.currency||'USD',
+        seen:Date.now(),bdate,lastTx:lastTx||(S.sfAccounts[a.id]||{}).lastTx||0,got:txs.length,gotPending:txs.filter(t=>t.pending).length,err:''};
       const name=linkSfAccount(a.id,(org+' '+(a.name||'')).trim(),(a.name||org||'Bank').trim());
       Object.assign(S.accounts[name],{balance:parseFloat(a.balance||'0'),currency:a.currency||'USD',manual:false,hidden:false});
       fresh[name]=Math.max(fresh[name]||0,bdate);
@@ -292,16 +313,23 @@ async function syncNow(opts={}){
 
     if(remove.size)S.txns=S.txns.filter(x=>!remove.has(x));
     sortTxns();
-    const errs=(data.errors||[]).filter(Boolean);
+    /* problems SimpleFIN reported, tied to the accounts they affect */
+    const errs=[];
+    for(const er of data.errors||[]){
+      if(/^gen\.api/.test(er.code||''))continue; /* meant for the developer, not for you */
+      const txt=sfErrorText(er,conns);if(!errs.includes(txt))errs.push(txt);
+      for(const id in S.sfAccounts){const sa=S.sfAccounts[id];
+        if((er.account_id&&er.account_id===id)||(!er.account_id&&er.conn_id&&er.conn_id===sa.conn))sa.err=er.msg;}}
+    S.sfErrors=errs;
     const parts=[`${added} new transaction${added===1?'':'s'}`+(pendingNew?` (${pendingNew} pending)`:'')];
     if(finalized)parts.push(`${finalized} pending charge${finalized===1?'':'s'} finalized`);
     if(dropped)parts.push(`${dropped} released hold${dropped===1?'':'s'} removed`);
     if(matched)parts.push(`${matched} matched ones you already had`);
     S.lastSync=Date.now();
-    S.lastSyncMsg=parts.join(' · ')+(errs.length?' · '+errs.join('; '):'');
+    S.lastSyncMsg=parts.join(' · ');
     save();
     return{ok:true,added,matched,transfers,pendingNew,finalized,dropped,changes,errors:errs,
-      msg:parts.join(' · ')+(changes.length?'\n'+changes.join('\n'):'')+(errs.length?`\nBank notes: ${errs.join('; ')}`:'')};
+      msg:parts.join(' · ')+(changes.length?'\n'+changes.join('\n'):'')};
   }catch(e){
     const msg=/Failed to fetch|NetworkError|Load failed/i.test(e.message)?'Could not reach SimpleFIN. Check your internet connection.':e.message;
     return{ok:false,msg};

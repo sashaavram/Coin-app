@@ -136,9 +136,10 @@ window.addEventListener('resize',()=>{clearTimeout(fitTimer);fitTimer=setTimeout
 let syncErr='';
 function renderSyncDot(busy){
   const d=$('#syncDot');busy=busy??syncing;
-  d.className='syncdot'+(busy?' spin':'')+(syncErr&&!busy?' err':'');
+  const warn=!busy&&!syncErr&&S.accessUrl&&bankProblems().length;
+  d.className='syncdot'+(busy?' spin':'')+((syncErr||warn)&&!busy?' err':'');
   if(!S.accessUrl){d.innerHTML='Connect bank';d.title='';return;}
-  d.innerHTML=ic('sync')+(busy?'Syncing…':syncErr?'Sync failed':S.lastSync?ago(S.lastSync):'');
+  d.innerHTML=ic('sync')+(busy?'Syncing…':syncErr?'Sync failed':warn?'⚠ Check bank':S.lastSync?ago(S.lastSync):'');
   renderDrawer();}
 function onSyncState(busy){renderSyncDot(busy);}
 async function runSync(manual){
@@ -146,9 +147,21 @@ async function runSync(manual){
   const r=await syncNow();
   syncErr=r.ok?'':r.msg;
   renderAll();
-  if(manual||!r.ok||r.added||r.finalized){
-    const lines=r.ok?r.msg.split('\n').filter(l=>!l.startsWith('Bank notes')):[r.msg];
-    toast(r.ok&&!r.added&&!r.finalized&&!r.dropped?'Up to date. No new transactions.':lines.slice(0,4).join('\n'));}}
+  const probs=bankProblems();
+  if(manual||!r.ok||r.added||r.finalized||probs.length){
+    if(!r.ok){toast(r.msg);return;}
+    const head=!r.added&&!r.finalized&&!r.dropped?'Up to date. No new transactions.':r.msg.split('\n').slice(0,3).join('\n');
+    if(probs.length)toast(head+'\n⚠ '+probs[0]+(probs.length>1?`\n(+${probs.length-1} more in Settings)`:''),{action:'Details',fn:openSettings});
+    else toast(head);}}
+/* Bank accounts that look stuck: SimpleFIN reported a problem, or the bank hasn't
+   sent a fresh balance for STALE_DAYS. One readable line each. */
+const STALE_DAYS=3;
+function staleDays(sa){return sa&&sa.bdate?Math.floor((Date.now()/1000-sa.bdate)/86400):0;}
+function bankProblems(){
+  const out=[...(S.sfErrors||[])];
+  for(const id in S.sfAccounts){if(!S.sfLinks[id])continue;const sa=S.sfAccounts[id];
+    if(!sa.err&&staleDays(sa)>=STALE_DAYS)out.push(`${sa.org?sa.org+' · ':''}${sa.name}: no update from the bank for ${staleDays(sa)} days`);}
+  return out;}
 function autoSync(){if(syncDue())runSync(false);}
 
 /* ---------- coins: tap, swipe to scroll, hold to drag, long hold for edit mode ----------
@@ -684,10 +697,19 @@ function openSettings(){
       <div class="sfoot ${msgCls}">${msg?esc(msg).replace(/\n/g,'<br>'):S.accessUrl?(S.lastSyncMsg?'Last sync: '+esc(S.lastSyncMsg):''):
         'Connect once and new card and bank transactions arrive by themselves, already sorted into categories. See Help for the 3-minute setup.'}</div></div>
 
+      ${S.accessUrl&&(S.sfErrors||[]).length?`<div class="sgroup"><h4>Problems reported by SimpleFIN</h4><div class="box">
+        ${S.sfErrors.map(t=>`<div class="srow"><div class="sl bankerr">⚠ ${esc(t)}</div></div>`).join('')}
+      </div><div class="sfoot">Fix these at <b>bridge.simplefin.org</b>: open the bank there and log in again or reconnect it. Then tap Sync now.</div></div>`:''}
+
       ${linked.length?`<div class="sgroup"><h4>Bank accounts → coins</h4><div class="box">
-        ${linked.map(id=>{const a=S.sfAccounts[id];return`<div class="srow"><div class="sl">${esc((a.org?a.org+' · ':'')+a.name)}<small class="num">${fmtS(a.balance,a.currency)}</small></div>
+        ${linked.map(id=>{const a=S.sfAccounts[id],sd=staleDays(a);
+          const upd=a.bdate?(sd<=0?'today':sd===1?'yesterday':sd+' days ago'):'unknown';
+          const last=a.lastTx?'latest transaction '+shortDate(isoDay(new Date(a.lastTx*1000))):'no new transactions';
+          const bad=a.err||sd>=STALE_DAYS;
+          return`<div class="srow"><div class="sl">${esc((a.org?a.org+' · ':'')+a.name)}<small class="num">${fmtS(a.balance,a.currency)}</small>
+            <small class="${bad?'bankerr':''}">${a.err?'⚠ '+esc(a.err):(bad?'⚠ ':'')+`Bank updated ${upd} · ${esc(last)}`}</small></div>
           <span class="selwrap"><select data-link="${esc(id)}">${acctNames.map(n=>`<option ${S.sfLinks[id]===n?'selected':''}>${esc(n)}</option>`).join('')}</select>›</span></div>`;}).join('')}
-      </div><div class="sfoot">Pick which coin each bank account feeds. Transactions already synced move with it.</div></div>`:''}
+      </div><div class="sfoot">Pick which coin each bank account feeds. Transactions already synced move with it. If a bank or card you added in SimpleFIN isn't listed here, SimpleFIN isn't sending it: check that bank on bridge.simplefin.org.</div></div>`:''}
 
       <div class="sgroup"><h4>Accounts on home screen</h4><div class="box">
         ${acctNames.length?acctNames.map(n=>{const a=S.accounts[n];return`<div class="srow"><span class="sic" style="background:var(--yellow)">${renderIcon(a.icon)}</span><div class="sl">${esc(n)}<small class="num">${fmtS(a.balance,a.currency)}</small></div>${tog('',!a.hidden).replace('type="checkbox"',`type="checkbox" data-vis="${esc(n)}"`)}</div>`;}).join(''):

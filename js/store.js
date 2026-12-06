@@ -12,7 +12,8 @@ function blank(){return{
   txns:[],      // {uid,uid2?,pend?,date,kind:'exp'|'inc'|'tf',amount,cat?,src?,from?,to?,acct?,payee,note,cur}
   payeeMap:{},  // normalized payee -> category
   sfLinks:{},   // simplefin account id -> our account name
-  sfAccounts:{},// simplefin account id -> {name,org,balance,currency,seen}
+  sfAccounts:{},// simplefin account id -> {name,org,conn,balance,currency,seen,bdate,lastTx,got,gotPending,err}
+  sfErrors:[],  // problems SimpleFIN reported on the last sync, one readable line each
   deleted:{},   // tombstones: uids the user deleted (so imports/syncs don't resurrect them)
   prefs:{autoSync:true,pending:true,showBudget:true,colorOver:true,largeFont:false,period:'month'},
 };}
@@ -32,12 +33,12 @@ function pack(){
     return r;});
   return JSON.stringify({v:3,accessUrl:S.accessUrl,proxyUrl:S.proxyUrl,lastSync:S.lastSync,lastSyncMsg:S.lastSyncMsg,
     incomes:S.incomes,accounts:S.accounts,cats:S.cats,payeeMap:S.payeeMap,sfLinks:S.sfLinks,
-    sfAccounts:S.sfAccounts,prefs:S.prefs,
+    sfAccounts:S.sfAccounts,sfErrors:S.sfErrors,prefs:S.prefs,
     catN,acctN,incN,curs,T,del:Object.keys(S.deleted||{})});
 }
 function unpack(d){
   const s=blank();
-  for(const k of['accessUrl','proxyUrl','lastSync','lastSyncMsg','incomes','accounts','cats','payeeMap','sfLinks','sfAccounts'])s[k]=d[k]??s[k];
+  for(const k of['accessUrl','proxyUrl','lastSync','lastSyncMsg','incomes','accounts','cats','payeeMap','sfLinks','sfAccounts','sfErrors'])s[k]=d[k]??s[k];
   s.prefs=Object.assign(s.prefs,d.prefs||{});
   const KIND=['exp','inc','tf'];
   s.txns=(d.T||[]).map(a=>{

@@ -279,6 +279,7 @@ body.editing .node:not(.add) .xbadge,body.editing .node:not(.add) .pencil{displa
 .srow .sic svg{width:17px;height:17px}
 .srow .sl{flex:1;min-width:0;padding:11px 0}
 .srow .sl small{display:block;font-size:12px;color:var(--muted);margin-top:2px;line-height:1.35;white-space:normal}
+.srow .bankerr,.srow .sl small.bankerr{color:var(--red);font-size:13px;line-height:1.4;white-space:normal}
 .srow .sv{color:var(--muted);font-size:14px;white-space:nowrap;max-width:45%;overflow:hidden;text-overflow:ellipsis}
 .srow.link:after{content:"›";color:#c4c8cf;font-size:20px;margin-left:4px}
 .srow.btnrow{justify-content:center;color:var(--ios-blue)}
