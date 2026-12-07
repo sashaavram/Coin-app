@@ -28,8 +28,9 @@ function pack(){
     if(t.kind==='exp')r=[0,...base,ci[t.cat],ai[t.acct],t.payee===t.cat?'':t.payee];
     else if(t.kind==='inc')r=[1,...base,ii[t.src],ai[t.acct],t.payee===t.src?'':t.payee];
     else r=[2,...base,ai[t.from],ai[t.to],t.payee==='Transfer'?'':t.payee];
-    if(t.uid2||t.pend)r.push(t.uid2||'');
-    if(t.pend)r.push(1); /* still pending at the bank */
+    if(t.uid2||t.pend||t.uid3)r.push(t.uid2||'');
+    if(t.pend||t.uid3)r.push(t.pend?1:0); /* still pending at the bank */
+    if(t.uid3)r.push(t.uid3); /* a transfer's second side, seen on the other account */
     return r;});
   return JSON.stringify({v:3,accessUrl:S.accessUrl,proxyUrl:S.proxyUrl,lastSync:S.lastSync,lastSyncMsg:S.lastSyncMsg,
     incomes:S.incomes,accounts:S.accounts,cats:S.cats,payeeMap:S.payeeMap,sfLinks:S.sfLinks,
@@ -42,14 +43,14 @@ function unpack(d){
   s.prefs=Object.assign(s.prefs,d.prefs||{});
   const KIND=['exp','inc','tf'];
   s.txns=(d.T||[]).map(a=>{
-    const[k,date,cents,cui,uid,note,i1,i2,payee,uid2,pend]=a;
+    const[k,date,cents,cui,uid,note,i1,i2,payee,uid2,pend,uid3]=a;
     const t={uid,date,kind:KIND[k],amount:cents/100,note,cur:d.curs[cui]||'USD'};
-    if(uid2)t.uid2=uid2;if(pend)t.pend=1;
+    if(uid2)t.uid2=uid2;if(pend)t.pend=1;if(uid3)t.uid3=uid3;
     if(t.kind==='exp'){t.cat=d.catN[i1];t.acct=d.acctN[i2];t.payee=payee||t.cat;}
     else if(t.kind==='inc'){t.src=d.incN[i1];t.acct=d.acctN[i2];t.payee=payee||t.src;}
     else{t.from=d.acctN[i1];t.to=d.acctN[i2];t.payee=payee||'Transfer';}
     return t;});
-  for(const t of s.txns){if(t.uid)s.seenIds[t.uid]=1;if(t.uid2)s.seenIds[t.uid2]=1;}
+  for(const t of s.txns){if(t.uid)s.seenIds[t.uid]=1;if(t.uid2)s.seenIds[t.uid2]=1;if(t.uid3)s.seenIds[t.uid3]=1;}
   (d.del||[]).forEach(u=>s.deleted[u]=1);
   return s;
 }
@@ -236,10 +237,18 @@ function importCoinKeeper(text){
   const col=ns=>head.findIndex(h=>ns.includes(h));
   const cDate=col(['date','data','дата']),cType=col(['type','тип']),cFrom=col(['from']),cTo=col(['to']),
         cTags=col(['tags']),cAmt=col(['amount','сумма']),cCur=col(['currency']),cNote=col(['note','comment']);
-  let added=0,skipped=0,section=0,res={inc:0,exp:0,tf:0};
+  let added=0,skipped=0,section=0,res={inc:0,exp:0,tf:0,bank:0};
   const occ={}; /* per-file occurrence counter: identical rows (same coffee twice a day) are distinct txns,
                    and re-imports reproduce the same numbering so duplicates are skipped */
   const firstImport=Object.keys(S.cats).length===0;
+  /* Transactions already synced from the bank are not imported again: same kind, account and
+     amount within 3 days. So importing before or after connecting the bank gives the same result. */
+  const bankIdx={},usedBank=new Set(),bkey=(kind,acct,amt)=>kind+'|'+acct+'|'+Math.round(amt*100);
+  const daysApart=(a,b)=>Math.abs((new Date(a+'T12:00:00')-new Date(b+'T12:00:00'))/86400000);
+  for(const t of S.txns){if(t.uid[0]!=='s'&&!(t.uid2&&t.uid2[0]==='s'))continue;
+    (bankIdx[bkey(t.kind,t.kind==='tf'?t.to:t.acct,t.amount)]=bankIdx[bkey(t.kind,t.kind==='tf'?t.to:t.acct,t.amount)]||[]).push(t);}
+  const fromBank=(kind,acct,amt,date)=>{const x=(bankIdx[bkey(kind,acct,amt)]||[]).find(x=>!usedBank.has(x)&&daysApart(x.date,date)<=3);
+    if(x)usedBank.add(x);return!!x;};
 
   for(let i=hi+1;i<rows.length;i++){
     const r=rows[i];if(!r)continue;
@@ -278,6 +287,9 @@ function importCoinKeeper(text){
     occ[h]=(occ[h]||0)+1;
     const uid=h+'#'+occ[h];
     if(S.seenIds[uid]||S.deleted[uid]){skipped++;continue;}
+    {const isExp=/expense/i.test(type),isInc=!isExp&&(/income/i.test(type)||INCOME_SOURCES.has(from.toLowerCase()));
+      const kind=isExp?'exp':isInc?'inc':'tf',acct=isExp?from:to;
+      if(fromBank(kind,acct,amt,date)){skipped++;res.bank++;continue;}}
 
     let t;
     if(/expense/i.test(type)){

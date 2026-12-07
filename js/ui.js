@@ -412,10 +412,7 @@ function wireRows(host,onMore){
     row.addEventListener('pointerup',end);row.addEventListener('pointercancel',()=>{x0=null;tin.style.transition='';tin.style.transform=open?'translateX(-88px)':'';});
     row.querySelector('.tdel').onclick=e=>{e.stopPropagation();
       const t=S.txns.find(x=>x.uid===row.dataset.uid);if(!t)return;
-      const undo=deleteTxn(t);renderHome();
-      row.classList.add('gone');row.innerHTML=`<div class="tin">Transaction deleted<button class="undo">Cancel</button></div>`;
-      row.querySelector('.undo').onclick=ev=>{ev.stopPropagation();undo();renderAll();};
-      setTimeout(()=>{if(row.isConnected&&row.classList.contains('gone')){row.style.transition='opacity .3s';row.style.opacity=0;setTimeout(()=>renderAll(),300);}},4000);};});
+      pushUndo(deleteTxn(t));renderAll();};});
   /* load earlier transactions by themselves as the end of the list scrolls into view */
   const m=host.querySelector('[data-more]');if(!m)return;
   m.onclick=onMore;
@@ -425,13 +422,34 @@ function wireRows(host,onMore){
 function deleteTxn(t){
   const i=S.txns.indexOf(t);if(i<0)return()=>{};
   S.txns.splice(i,1);
-  const ids=[t.uid,t.uid2].filter(u=>u&&u[0]!=='?');
+  const ids=[t.uid,t.uid2,t.uid3].filter(u=>u&&u[0]!=='?');
   ids.forEach(u=>{S.deleted[u]=1;delete S.seenIds[u];});
   const manual=t.uid[0]==='m',bal=sign=>{if(!manual)return;
     if(t.kind==='exp')adjBal(t.acct,sign*t.amount);else if(t.kind==='inc')adjBal(t.acct,-sign*t.amount);
     else{adjBal(t.from,sign*t.amount);adjBal(t.to,-sign*t.amount);}};
   bal(1);save();
   return()=>{S.txns.push(t);ids.forEach(u=>{delete S.deleted[u];S.seenIds[u]=1;});bal(-1);sortTxns();save();};}
+
+/* ---------- undo bar ----------
+   Every deletion can be undone for UNDO_MS from a bar at the bottom of the screen,
+   whatever screen you move to meanwhile. Undo brings back the most recent one;
+   tap it again for the one before. */
+const UNDO_MS=60*1000;
+let undoStack=[],undoTimer=null;
+function pushUndo(fn){undoStack.push({fn,until:Date.now()+UNDO_MS});renderUndo();}
+function renderUndo(){
+  undoStack=undoStack.filter(u=>u.until>Date.now());
+  let bar=document.getElementById('undoBar');
+  clearTimeout(undoTimer);
+  if(!undoStack.length){if(bar)bar.remove();return;}
+  if(!bar){bar=document.createElement('div');bar.id='undoBar';bar.className='undobar';
+    bar.innerHTML='<span class="ut"></span><span class="us num"></span><button class="ub">Undo</button>';
+    bar.querySelector('.ub').onclick=()=>{const u=undoStack.pop();if(u){u.fn();renderAll();}renderUndo();};
+    document.body.appendChild(bar);}
+  const n=undoStack.length,left=Math.ceil((undoStack[n-1].until-Date.now())/1000);
+  bar.querySelector('.ut').textContent=n>1?`${n} transactions deleted`:'Transaction deleted';
+  bar.querySelector('.us').textContent=left+'s';
+  undoTimer=setTimeout(renderUndo,1000);}
 
 /* ---------- transaction detail sheet ---------- */
 function openTxnSheet(t){
@@ -456,7 +474,7 @@ function openTxnSheet(t){
     if(d&&d!==t.date){t.date=d;sortTxns();ch=true;}
     if(ch){save();renderAll();}};
   ov.querySelector('#tDone').onclick=()=>{commit();ov.remove();};
-  ov.querySelector('#tDel').onclick=()=>{ov.remove();done=true;const undo=deleteTxn(t);renderAll();toast('Transaction deleted',{action:'Undo',fn:()=>{undo();renderAll();}});};
+  ov.querySelector('#tDel').onclick=()=>{ov.remove();done=true;pushUndo(deleteTxn(t));renderAll();};
   ov.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{
     t.cat=b.dataset.c;const np=normPayee(t.payee);if(np&&t.payee!==t.cat)S.payeeMap[np]=t.cat;
     commit();save();renderAll();ov.remove();});}
@@ -632,7 +650,7 @@ function confirmDelete(kind,name,after){
       save();done();}},
     {label:`Delete all transactions${n?` (${n})`:''}`,red:true,fn:()=>{
       const gone=S.txns.filter(t=>kind==='cat'?t.kind==='exp'&&t.cat===name:kind==='income'?t.kind==='inc'&&t.src===name:t.acct===name||t.from===name||t.to===name);
-      for(const t of gone)[t.uid,t.uid2].forEach(u=>{if(u&&u[0]!=='?'){S.deleted[u]=1;delete S.seenIds[u];}});
+      for(const t of gone)[t.uid,t.uid2,t.uid3].forEach(u=>{if(u&&u[0]!=='?'){S.deleted[u]=1;delete S.seenIds[u];}});
       const set=new Set(gone);S.txns=S.txns.filter(t=>!set.has(t));
       if(kind==='cat'&&name!=='Other expenses'){delete S.cats[name];assignOrders(S);}
       else if(kind==='income')delete S.incomes[name];
@@ -737,7 +755,8 @@ function openSettings(){
         <button class="srow link" id="btnUpdate">${sic('sync','#8e8e93')}<div class="sl">Check for update</div><span class="sv">v ${esc(APP_VERSION)}</span></button>
       </div><div class="sfoot">The app updates itself when you open it. Your data is not touched by an update.</div></div>
 
-      <div class="sgroup"><div class="box">
+      <div class="sgroup"><h4>Start over</h4><div class="box">
+        <button class="srow danger" id="btnEraseTx">Erase transactions only</button>
         ${S.accessUrl?`<button class="srow danger" id="btnDisconnect">Disconnect bank</button>`:''}
         <button class="srow danger" id="btnReset">Erase everything on this device</button>
       </div></div>
@@ -768,7 +787,8 @@ function openSettings(){
     el.querySelector('#pLarge').onchange=e=>{S.prefs.largeFont=e.target.checked;document.body.classList.toggle('large',S.prefs.largeFont);save();};
     el.querySelector('#csvFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;
       try{const r=importCoinKeeper(await f.text());renderAll();
-        say(`Imported ${r.added} rows: ${r.exp} expenses, ${r.inc} income, ${r.tf} transfers (${r.skipped} duplicates skipped).`,'ok');}
+        say(`Imported ${r.added} rows: ${r.exp} expenses, ${r.inc} income, ${r.tf} transfers (${r.skipped} skipped`+
+          (r.bank?`, ${r.bank} of them already synced from your bank`:'')+').','ok');}
       catch(err){say(err.message,'err');}};
     el.querySelector('#btnUpdate').onclick=()=>checkUpdate(true);
     el.querySelector('#btnExport').onclick=exportCSV;
@@ -781,8 +801,20 @@ function openSettings(){
     const bd=el.querySelector('#btnDisconnect');
     if(bd)bd.onclick=()=>alertBox('Disconnect bank?','Transactions already here stay. New ones stop arriving until you connect again.',[
       {label:'Disconnect',red:true,fn:()=>{S.accessUrl=null;S.lastSync=0;S.lastSyncMsg='';showTok=true;save();renderAll();}},{label:'Cancel',bold:true}]);
-    el.querySelector('#btnReset').onclick=()=>alertBox('Erase everything?','All transactions, budgets and the bank connection are removed from this device. Download a backup first if you might want them back.',[
-      {label:'Erase',red:true,fn:()=>{localStorage.removeItem(LS_KEY);S=blank();showTok=true;save();renderAll();}},{label:'Cancel',bold:true}]);});}
+    /* Start over with the same setup: every transaction goes, including ones you deleted on purpose,
+       but coins, budgets and the bank connection stay. The next sync reads the last 3 months again. */
+    el.querySelector('#btnEraseTx').onclick=()=>alertBox('Erase all transactions?',
+      `All ${S.txns.length.toLocaleString()} transactions are removed from this device. Categories, budgets, accounts and the bank connection stay.`+
+      (S.accessUrl?' The bank then sends the last 3 months again.':'')+' Import your CoinKeeper CSV for older history. Download a backup first if you might want them back.',[
+      {label:'Erase transactions',red:true,fn:async()=>{
+        S.txns=[];S.seenIds={};S.deleted={};S.lastSync=0;S.lastSyncMsg='';S.sfErrors=[];undoStack=[];renderUndo();
+        save();renderAll();
+        if(S.accessUrl){say('Transactions erased. Pulling the last 3 months from your bank…','ok');
+          const r=await syncNow();syncErr=r.ok?'':r.msg;renderAll();say(r.ok?'Transactions erased. From your bank: '+r.msg:r.msg,r.ok?'ok':'err');}
+        else say('Transactions erased.','ok');}},
+      {label:'Cancel',bold:true}]);
+    el.querySelector('#btnReset').onclick=()=>alertBox('Erase everything?','All transactions, categories, budgets, accounts and the bank connection are removed from this device. To connect the bank again you will need a new setup token from SimpleFIN. Download a backup first if you might want them back.',[
+      {label:'Erase',red:true,fn:()=>{localStorage.removeItem(LS_KEY);S=blank();showTok=true;undoStack=[];renderUndo();save();renderAll();}},{label:'Cancel',bold:true}]);});}
 function relinkTxns(old,nw){
   /* Synced rows record the coin they were filed under, so moving a bank account moves its synced rows too. */
   for(const t of S.txns){if(t.uid[0]!=='s')continue;
@@ -802,9 +834,10 @@ function openHelp(){
       <h3>What happens to synced transactions</h3>
       <ul style="padding-left:20px"><li>Each one is filed into a category from the merchant type and payees you've sorted before. Move one to another category and that payee follows from then on.</li>
       <li>Card charges appear while still <b>pending</b>, so today's total is real. When the bank posts the final charge (for example a restaurant bill with the tip added), the same entry updates to the final amount. It is never counted twice, and a hold that gets released disappears by itself.</li>
-      <li>Card payments from checking show as transfers, not as spending.</li>
+      <li>Card payments from checking show as transfers, not as spending. A statement payment shows up while it is still pending, between the two accounts, and is completed when the bank posts it.</li>
       <li>Refunds on a card reduce that category's spending.</li>
-      <li>Anything you already entered by hand or imported from CoinKeeper is matched, not duplicated.</li></ul>
+      <li>Anything you already entered by hand or imported from CoinKeeper is matched, not duplicated: same account, same amount, within 3 days. An entry you typed by hand also matches when the bank's amount is a little different (within $1, or a tip of up to about a third in the same category); it then takes the bank's amount and the merchant's name, keeping your category and note.</li>
+      <li>Checking and savings coins show the available balance, the number your bank app shows first. Cards show what you owe.</li></ul>
       <h3>Keep your data</h3>
       <p>Everything is stored on this phone, tied to this web address. Add the app to your Home Screen (Safari → Share → Add to Home Screen) and always open it from that icon. Download a backup from Settings now and then.</p>
       <h3>Gestures</h3>
@@ -812,7 +845,9 @@ function openHelp(){
       <li>A quick swipe always scrolls, even when it starts on a coin. To move a coin, hold it still for a moment until it lifts, then drag.</li>
       <li>To enter edit mode, hold any coin still for about half a second and let go without moving. There you can hold a coin and drag it onto another one of the same kind to swap their places (categories, accounts and income sources), tap a coin to rename it or change its icon, or tap ✕ to delete it. Tap Done when finished.</li>
       <li>Tap <b>Balance</b> at the top to choose which accounts count toward the total. An account you switch off keeps its coin and its own balance.</li>
-      <li>Swipe a transaction left to delete it.</li></ul>
+      <li>Swipe a transaction left to delete it. For a minute afterwards an Undo bar at the bottom brings it back.</li></ul>
+      <h3>Start over</h3>
+      <p>Settings → Start over → <b>Erase transactions only</b> removes every transaction but keeps your categories, budgets, accounts and bank connection, then pulls the last 3 months from the bank again. Import your CoinKeeper CSV for older history; anything the bank already sent is skipped, so the order doesn't matter. <b>Erase everything</b> also removes categories, budgets and the bank connection; reconnecting then needs a new setup token from SimpleFIN.</p>
     </div>`;
     el.querySelector('.back').onclick=()=>popPage(page);});}
 

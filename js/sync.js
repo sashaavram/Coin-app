@@ -107,18 +107,19 @@ const KEYWORD_CATS=[[/safeway|raley|grocery|whole foods|trader joe|costco|winco|
   [/pharmacy|cvs|walgreens|medical|dental|clinic|hospital|doctor/,'Medical'],
   [/airline|airbnb|hotel|marriott|hilton|hyatt|expedia|southwest|united|delta|alaska air|jetblue|booking\.com/,'Travel'],
   [/rent\b|apartment|property mgmt|leasing/,'Rent'],[/gym|fitness|yoga|climbing|ski /,'Sport']];
-function autoCat(payee,desc,mcc){
+/* the category a bank charge belongs in; guessCat only names it, autoCat also creates it if needed */
+function guessCat(payee,desc,mcc){
   const np=normPayee(payee||desc);
   if(np){if(S.payeeMap[np]&&S.cats[S.payeeMap[np]])return S.payeeMap[np];
     for(const k in S.payeeMap)if(k&&k.length>4&&(np.includes(k)||k.includes(np))&&S.cats[S.payeeMap[k]])return S.payeeMap[k];}
-  const t0=((payee||'')+' '+(desc||'')).toLowerCase();
-  if(COFFEE_RE.test(t0))return ensureCat('Coffee / Smoothie'); /* banks file coffee shops under restaurants */
-  const m=parseInt(mcc,10);
-  if(m&&MCC_MAP[m])return ensureCat(MCC_MAP[m]);
-  if(m>=3000&&m<=3999)return ensureCat('Travel'); /* airline & hotel brand codes */
   const t=((payee||'')+' '+(desc||'')).toLowerCase();
-  for(const[re,c]of KEYWORD_CATS)if(re.test(t))return ensureCat(c);
-  return ensureCat('Other expenses');}
+  if(COFFEE_RE.test(t))return canonCat('Coffee / Smoothie'); /* banks file coffee shops under restaurants */
+  const m=parseInt(mcc,10);
+  if(m&&MCC_MAP[m])return canonCat(MCC_MAP[m]);
+  if(m>=3000&&m<=3999)return canonCat('Travel'); /* airline & hotel brand codes */
+  for(const[re,c]of KEYWORD_CATS)if(re.test(t))return canonCat(c);
+  return'Other expenses';}
+function autoCat(payee,desc,mcc){return ensureCat(guessCat(payee,desc,mcc));}
 function autoIncome(text){
   if(/payroll|direct dep|dir dep|salary|\badp\b|gusto|paychex|marriott|ritz/i.test(text))return ensureIncome('Salary');
   return ensureIncome('Other');}
@@ -134,13 +135,37 @@ function findClaim(acct,signed,date){
   for(const t of S.txns){
     if(Math.abs(t.amount-(t.kind==='exp'&&signed>0?-amt:amt))>0.005)continue;
     const d=dayDiff(t.date,date);if(d>4||d>=bestD)continue;
-    const local=(t.uid[0]==='c'||t.uid[0]==='m')&&!t.uid2;
+    const mine=t.uid[0]==='c'||t.uid[0]==='m',local=mine&&!t.uid2;
+    /* a transfer you entered yourself is seen by the bank twice, once on each account (uid2, then uid3) */
+    const localTf=mine&&!t.uid3;
     let ok=false;
-    if(signed<0)ok=(t.kind==='exp'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&t.from===acct&&(local||t.uid2==='?out'));
-    else ok=(t.kind==='inc'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&t.to===acct&&(local||t.uid2==='?in'))||
+    /* a card payment seen from the card's side first has no "from" yet: the checking side fills it in */
+    if(signed<0)ok=(t.kind==='exp'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&(t.from===acct||(!t.from&&t.uid2==='?out'))&&(localTf||t.uid2==='?out'));
+    else ok=(t.kind==='inc'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&t.to===acct&&(localTf||t.uid2==='?in'))||
             (t.kind==='exp'&&t.acct===acct&&local&&d<=3);
     if(ok){best=t;bestD=d;}}
   return best;}
+/* A hand-typed entry whose amount differs a little from the bank's: a tip added
+   after you typed it, or a typo of a few cents. Only entries you typed yourself
+   (not yet matched), on the same account, within 2 days. Within $1 always counts;
+   a bigger difference (bank amount 75%–135% of yours) counts only when the bank
+   charge belongs in the category you chose. The closest amount wins. */
+function findNearManual(r){
+  const cat=r.amount<0?guessCat(r.payee,r.desc,r.mcc):null;
+  let best=null,bestScore=1e9;
+  for(const t of S.txns){
+    if(t.uid[0]!=='m'||t.uid2||t.acct!==r.acct)continue;
+    if(r.amount<0?t.kind!=='exp':t.kind!=='inc')continue;
+    if(dayDiff(t.date,r.date)>2)continue;
+    const bank=Math.abs(r.amount),diff=Math.abs(bank-t.amount),ratio=bank/t.amount;
+    const ok=diff<=1.005||(ratio>=0.75&&ratio<=1.35&&(r.amount>0||t.cat===cat));
+    if(!ok)continue;
+    const score=diff+dayDiff(t.date,r.date)*0.5;
+    if(score<bestScore){best=t;bestScore=score;}}
+  return best;}
+/* which of a synced transfer's two accounts the bank row in its uid belongs to */
+const tfSide=x=>x.uid2==='?out'?'to':'from';
+const bankAcct=x=>x.kind==='tf'?(x.uid[0]==='s'?x[tfSide(x)]:undefined):x.acct;
 /* Which other account does "AMEX EPAYMENT" / "Payment to Chase card" refer to? */
 function namedAccount(text,self){
   const t=text.toLowerCase();
@@ -176,9 +201,12 @@ function payeeKey(p){
 function payeeSim(a,b){const ka=payeeKey(a),kb=payeeKey(b);
   return!!ka&&!!kb&&(ka===kb||(ka.length>=4&&kb.length>=4&&(ka.startsWith(kb)||kb.startsWith(ka))));}
 const bankField=x=>x.uid[0]==='s'?'uid':x.uid2&&x.uid2[0]==='s'?'uid2':null;
-const signedAmt=x=>x.kind==='inc'?x.amount:-x.amount;
-function setBankAmount(x,amount){const v=Math.round((x.kind==='inc'?amount:-amount)*100)/100;
+/* the amount as the bank shows it on the account the entry's bank row comes from */
+const signedAmt=x=>x.kind==='inc'?x.amount:x.kind==='tf'&&tfSide(x)==='to'?x.amount:-x.amount;
+function setBankAmount(x,amount){const v=Math.round((x.kind==='inc'?amount:x.kind==='tf'?Math.abs(amount):-amount)*100)/100;
   const changed=Math.abs(v-x.amount)>0.005;x.amount=v;return changed;}
+/* a hand-typed entry the bank has just confirmed: show the merchant's name instead of the category's */
+function takeBankPayee(c,r){if(c.kind!=='tf'&&(c.payee===c.cat||c.payee===c.src||!c.payee)&&r.payee)c.payee=r.payee;}
 
 let syncing=false;
 async function syncNow(opts={}){
@@ -214,10 +242,14 @@ async function syncNow(opts={}){
       const org=sfOrgName(a,conns),bdate=a['balance-date']||now,txs=a.transactions||[];
       /* what this bank account sent this time, for the status list in Settings */
       const lastTx=txs.reduce((m,t)=>Math.max(m,t.transacted_at||t.posted||0),0);
-      S.sfAccounts[a.id]={name:a.name||'',org,conn:a.conn_id||'',balance:parseFloat(a.balance||'0'),currency:a.currency||'USD',
+      const avail=a['available-balance']!=null&&a['available-balance']!==''?parseFloat(a['available-balance']):null;
+      S.sfAccounts[a.id]={name:a.name||'',org,conn:a.conn_id||'',balance:parseFloat(a.balance||'0'),avail,currency:a.currency||'USD',
         seen:Date.now(),bdate,lastTx:lastTx||(S.sfAccounts[a.id]||{}).lastTx||0,got:txs.length,gotPending:txs.filter(t=>t.pending).length,err:''};
       const name=linkSfAccount(a.id,(org+' '+(a.name||'')).trim(),(a.name||org||'Bank').trim());
-      Object.assign(S.accounts[name],{balance:parseFloat(a.balance||'0'),currency:a.currency||'USD',manual:false,hidden:false});
+      /* a checking or savings coin shows the available balance, which already counts pending
+         charges and payments (the number a bank app shows first); a card shows what is owed */
+      const shown=!isCreditAcct(name)&&avail!=null&&!isNaN(avail)?avail:parseFloat(a.balance||'0');
+      Object.assign(S.accounts[name],{balance:shown,currency:a.currency||'USD',manual:false,hidden:false});
       fresh[name]=Math.max(fresh[name]||0,bdate);
       for(const t of(a.transactions||[])){
         const pending=!!t.pending;if(pending&&!wantPending)continue;
@@ -244,15 +276,15 @@ async function syncNow(opts={}){
       if(x.pend&&!r.pending)settle(x,r.amount);else if(r.pending)x.pend=1;}
 
     /* 1c. pending charges the bank no longer lists: find the posted charge each one turned into */
-    const vanished=S.txns.filter(x=>x.pend&&!restamped.has(x)&&bankField(x)&&!fetched.has(x[bankField(x)])&&fresh[x.acct]!==undefined);
+    const vanished=S.txns.filter(x=>x.pend&&!restamped.has(x)&&bankField(x)&&!fetched.has(x[bankField(x)])&&fresh[bankAcct(x)]!==undefined);
     const pairs=[];
     for(const x of vanished)for(const r of rows){
-      const sx=signedAmt(x);
-      if(r.done||r.acct!==x.acct||Math.sign(r.amount)!==Math.sign(sx))continue;
+      const sx=signedAmt(x),xp=x.kind==='tf'?x.note:x.payee; /* a transfer keeps the bank's wording in its note */
+      if(r.done||r.acct!==bankAcct(x)||Math.sign(r.amount)!==Math.sign(sx))continue;
       const dd=(new Date(r.date+'T12:00:00')-new Date(x.date+'T12:00:00'))/86400000;
       if(dd<-2||dd>PEND_MATCH_DAYS)continue;
       const same=Math.abs(r.amount-sx)<0.005,ratio=Math.abs(r.amount/sx);
-      const sim=payeeSim(x.payee,r.payee)||payeeSim(x.payee,r.desc);
+      const sim=payeeSim(xp,r.payee)||payeeSim(xp,r.desc);
       /* same merchant with a plausible change (tip, adjusted hold), or the exact amount a few days apart */
       if(!(sim&&(Math.abs(sx)<=1.01||(ratio>=0.2&&ratio<=2.5)))&&!(same&&Math.abs(dd)<=5))continue;
       /* a $1 hold says nothing about the final amount, so it competes on merchant and date only */
@@ -264,7 +296,7 @@ async function syncNow(opts={}){
       if(r.pending)setBankAmount(x,r.amount);else settle(x,r.amount);}
     for(const x of vanished){if(paired.has(x))continue;
       /* still unlisted well after the bank's data moved on: the hold was released */
-      if(fresh[x.acct]-new Date(x.date+'T12:00:00')/1000<PEND_DROP_DAYS*86400)continue;
+      if(fresh[bankAcct(x)]-new Date(x.date+'T12:00:00')/1000<PEND_DROP_DAYS*86400)continue;
       if(x.uid[0]==='s'){remove.add(x);delete S.seenIds[x.uid];dropped++;}
       else{delete S.seenIds[x.uid2];delete x.uid2;delete x.pend;}}
 
@@ -273,18 +305,27 @@ async function syncNow(opts={}){
        A charge you commented on while it was pending is never folded away, and entries in
        the same category are matched first. */
     for(const sameCat of[true,false])for(const x of settled){
-      if(remove.has(x)||x.uid[0]!=='s'||(x.note&&x.note!=='Refund'))continue;
+      if(remove.has(x)||x.kind==='tf'||x.uid[0]!=='s'||(x.note&&x.note!=='Refund'))continue;
       const c=findClaim(x.acct,signedAmt(x),x.date);
       if(!c||c===x||(sameCat&&(c.cat||c.src)!==(x.cat||x.src)))continue;
       c.uid2=x.uid;remove.add(x);matched++;}
 
-    /* 2. rows that are the same money as something already in the app */
+    /* 2. rows that are the same money as something already in the app.
+       A claimed transfer that was waiting for its other side gets it; a hand-typed entry
+       takes the bank's merchant name and, while the charge is pending, follows it. */
+    const claim=(c,r)=>{
+      if(c.kind==='tf'){if(r.amount<0&&!c.from)c.from=r.acct;}
+      else{takeBankPayee(c,r);if(r.pending)c.pend=1;}
+      const mine=c.uid[0]==='c'||c.uid[0]==='m';
+      if(c.kind==='tf'&&mine&&c.uid2&&c.uid2[0]==='s')c.uid3=r.uid;else c.uid2=r.uid;
+      S.seenIds[r.uid]=1;r.done=true;matched++;};
     for(const r of rows){if(r.done)continue;
-      const c=findClaim(r.acct,r.amount,r.date);
-      if(c){c.uid2=r.uid;if(r.pending)c.pend=1;S.seenIds[r.uid]=1;r.done=true;matched++;}}
-
-    /* pending moves between my own accounts wait until they post, when both sides can be paired */
-    for(const r of rows)if(!r.done&&r.pending&&TRANSFER_RE.test(text(r)))r.done=true;
+      const c=findClaim(r.acct,r.amount,r.date);if(c)claim(c,r);}
+    /* 2b. the same with a small difference in amount: the bank's amount is the real one */
+    for(const r of rows){if(r.done||TRANSFER_RE.test(text(r)))continue;
+      const c=findNearManual(r);if(!c)continue;
+      const old=c.amount;setBankAmount(c,r.amount);claim(c,r);
+      changes.push(`${c.cat||c.src} (you typed ${fmt(old,c.cur)}): bank says ${fmt(c.amount,c.cur)}`);}
 
     /* 3. pair transfers between my own accounts (card payments, savings moves) */
     const outs=rows.filter(r=>!r.done&&!r.pending&&r.amount<0),ins=rows.filter(r=>!r.done&&!r.pending&&r.amount>0);
@@ -295,19 +336,28 @@ async function syncNow(opts={}){
       o.done=i.done=true;transfers++;
       push({uid:o.uid,uid2:i.uid,date:o.date,kind:'tf',amount:-o.amount,from:o.acct,to:i.acct,payee:'Transfer',note:o.payee,cur:o.cur});}
 
-    /* 4. one-sided transfers whose other account is named in the text */
-    for(const r of rows){if(r.done||r.pending||!TRANSFER_RE.test(text(r)))continue;
+    /* 4. one-sided transfers whose other account is named in the text ("CHASE CREDIT CRD
+       AUTOPAY"). A pending one shows right away, so a statement payment you just made is
+       visible; when the other side turns up (now or in a later sync) it completes this one. */
+    const pushTransfer=(r,other,payee)=>{
+      const c=findClaim(r.acct,r.amount,r.date); /* its other side may have arrived in this same sync */
+      if(c&&c.kind==='tf'){claim(c,r);matched--;return;} /* two halves of one new payment, not something you already had */
+      transfers++;const p=r.pending?{pend:1}:{};
+      if(r.amount<0)push({uid:r.uid,uid2:'?in',date:r.date,kind:'tf',amount:-r.amount,from:r.acct,to:other,payee:payee||'Transfer',note:r.payee,cur:r.cur,...p});
+      else push({uid:r.uid,uid2:'?out',date:r.date,kind:'tf',amount:r.amount,from:other,to:r.acct,payee:payee||'Transfer',note:r.payee,cur:r.cur,...p});};
+    for(const r of rows){if(r.done||!TRANSFER_RE.test(text(r)))continue;
       const other=namedAccount(text(r),r.acct);if(!other)continue;
-      r.done=true;transfers++;
-      if(r.amount<0)push({uid:r.uid,uid2:'?in',date:r.date,kind:'tf',amount:-r.amount,from:r.acct,to:other,payee:'Transfer',note:r.payee,cur:r.cur});
-      else push({uid:r.uid,uid2:'?out',date:r.date,kind:'tf',amount:r.amount,from:other,to:r.acct,payee:'Transfer',note:r.payee,cur:r.cur});}
+      r.done=true;pushTransfer(r,other);}
+    /* a pending move that names none of my accounts waits until it posts and can be paired,
+       unless it is a payment arriving on a card (handled below) */
+    for(const r of rows)if(!r.done&&r.pending&&TRANSFER_RE.test(text(r))&&!(r.amount>0&&isCreditAcct(r.acct)))r.done=true;
 
     /* 5. everything else: spending, refunds, income */
     for(const r of rows){if(r.done)continue;
       const p=r.pending?{pend:1}:{};
       if(r.amount<0)push({uid:r.uid,date:r.date,kind:'exp',amount:-r.amount,cat:autoCat(r.payee,r.desc,r.mcc),acct:r.acct,payee:r.payee,note:'',cur:r.cur,...p});
       else if(isCreditAcct(r.acct)){ /* money back on a card is a refund: it reduces that category's spending */
-        if(TRANSFER_RE.test(text(r))){push({uid:r.uid,uid2:'?out',date:r.date,kind:'tf',amount:r.amount,from:'',to:r.acct,payee:'Card payment',note:r.payee,cur:r.cur});transfers++;}
+        if(TRANSFER_RE.test(text(r))){r.done=true;pushTransfer(r,'','Card payment');}
         else push({uid:r.uid,date:r.date,kind:'exp',amount:-r.amount,cat:autoCat(r.payee,r.desc,r.mcc),acct:r.acct,payee:r.payee,note:'Refund',cur:r.cur,...p});}
       else push({uid:r.uid,date:r.date,kind:'inc',amount:r.amount,src:autoIncome(text(r)),acct:r.acct,payee:r.payee,note:'',cur:r.cur,...p});}
 
