@@ -141,7 +141,7 @@ function findClaim(acct,signed,date){
     let ok=false;
     /* a card payment seen from the card's side first has no "from" yet: the checking side fills it in */
     if(signed<0)ok=(t.kind==='exp'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&(t.from===acct||(!t.from&&t.uid2==='?out'))&&(localTf||t.uid2==='?out'));
-    else ok=(t.kind==='inc'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&t.to===acct&&(localTf||t.uid2==='?in'))||
+    else ok=(t.kind==='inc'&&t.acct===acct&&local&&d<=3)||(t.kind==='tf'&&(t.to===acct||(!t.to&&t.uid2==='?in'))&&(localTf||t.uid2==='?in'))||
             (t.kind==='exp'&&t.acct===acct&&local&&d<=3);
     if(ok){best=t;bestD=d;}}
   return best;}
@@ -175,7 +175,22 @@ function namedAccount(text,self){
     if(/amex|american express/.test(keys.join(' ')))keys.push('amex','american express');
     if(/bank of america/.test(keys.join(' ')))keys.push('bank of america','bk of amer','boa');
     if(keys.some(k=>k.length>2&&t.includes(k.split(' ')[0])&&t.includes(k)))return n;}
-  return null;}
+  /* The account may not be connected to SimpleFIN (or its connection is broken), but you
+     still have a coin for it: "CHASE CREDIT CRD EPAY" goes to the "CHASE Credit" coin.
+     The coin whose name shares most words with the text wins; a card wins a tie. */
+  const tw=` ${t.replace(/[^a-z0-9]+/g,' ')} `;
+  const ALIAS={amex:['amex','american express'],american:['amex','american express'],boa:['boa','bank of america','bk of amer'],
+    bank:[],credit:[],debit:[],card:[],checking:[],savings:[],account:[],us:[]};
+  let best=null,bestScore=0;
+  for(const n in S.accounts){if(n===self)continue;
+    const words=n.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);if(!words.length)continue;
+    const lead=ALIAS[words[0]]!==undefined?ALIAS[words[0]]:(words[0].length>=4?[words[0]]:[]);
+    if(!lead.some(k=>tw.includes(` ${k} `)))continue; /* the account's own name must be in the text */
+    const score=10+words.slice(1).filter(w=>w.length>=3&&tw.includes(` ${w} `)).length+(isCreditAcct(n)?.5:0);
+    if(score>bestScore){best=n;bestScore=score;}}
+  return best;}
+/* "CHASE CREDIT CRD EPAY", "AMEX EPAYMENT", "CREDIT CARD PAYMENT": paying a card's statement */
+const CARD_PAY_RE=/(card|crd|credit|amex)\b.{0,24}\b(epay|e-pay|epayment|payment|pmt|autopay|auto pay)|\b(epay|epayment|autopay|payment|pmt)\b.{0,24}\b(card|crd|credit)\b/i;
 
 /* ---- pending charges ----
    A card charge first shows up as pending and can change before it posts: a
@@ -314,7 +329,7 @@ async function syncNow(opts={}){
        A claimed transfer that was waiting for its other side gets it; a hand-typed entry
        takes the bank's merchant name and, while the charge is pending, follows it. */
     const claim=(c,r)=>{
-      if(c.kind==='tf'){if(r.amount<0&&!c.from)c.from=r.acct;}
+      if(c.kind==='tf'){if(r.amount<0&&!c.from)c.from=r.acct;if(r.amount>0&&!c.to)c.to=r.acct;}
       else{takeBankPayee(c,r);if(r.pending)c.pend=1;}
       const mine=c.uid[0]==='c'||c.uid[0]==='m';
       if(c.kind==='tf'&&mine&&c.uid2&&c.uid2[0]==='s')c.uid3=r.uid;else c.uid2=r.uid;
@@ -348,8 +363,12 @@ async function syncNow(opts={}){
     for(const r of rows){if(r.done||!TRANSFER_RE.test(text(r)))continue;
       const other=namedAccount(text(r),r.acct);if(!other)continue;
       r.done=true;pushTransfer(r,other);}
-    /* a pending move that names none of my accounts waits until it posts and can be paired,
-       unless it is a payment arriving on a card (handled below) */
+    /* a card statement payment whose card has no coin of its own is still a transfer, not spending:
+       it shows as "Card payment" and its other side fills in the card if it ever arrives */
+    for(const r of rows){if(r.done||r.amount>=0||!CARD_PAY_RE.test(text(r)))continue;
+      r.done=true;pushTransfer(r,'','Card payment');}
+    /* any other pending move that names none of my accounts waits until it posts and can be
+       paired, unless it is a payment arriving on a card (handled below) */
     for(const r of rows)if(!r.done&&r.pending&&TRANSFER_RE.test(text(r))&&!(r.amount>0&&isCreditAcct(r.acct)))r.done=true;
 
     /* 5. everything else: spending, refunds, income */
@@ -360,6 +379,16 @@ async function syncNow(opts={}){
         if(TRANSFER_RE.test(text(r))){r.done=true;pushTransfer(r,'','Card payment');}
         else push({uid:r.uid,date:r.date,kind:'exp',amount:-r.amount,cat:autoCat(r.payee,r.desc,r.mcc),acct:r.acct,payee:r.payee,note:'Refund',cur:r.cur,...p});}
       else push({uid:r.uid,date:r.date,kind:'inc',amount:r.amount,src:autoIncome(text(r)),acct:r.acct,payee:r.payee,note:'',cur:r.cur,...p});}
+
+    /* 6. repair: a card statement payment an earlier sync filed under "Other expenses" (its card
+       wasn't recognised then) is a transfer, not spending. Only bank rows the app filed itself
+       are touched; one you put in a category yourself stays where you put it. */
+    let repaired=0;
+    for(const t of S.txns){
+      if(t.kind!=='exp'||t.uid[0]!=='s'||t.uid2||t.cat!=='Other expenses'||t.amount<=0||!CARD_PAY_RE.test(t.payee||''))continue;
+      const to=namedAccount(t.payee,t.acct)||'';
+      Object.assign(t,{kind:'tf',from:t.acct,to,uid2:'?in',note:t.note||t.payee,payee:to?'Transfer':'Card payment'});
+      delete t.acct;delete t.cat;repaired++;}
 
     if(remove.size)S.txns=S.txns.filter(x=>!remove.has(x));
     sortTxns();
@@ -375,6 +404,7 @@ async function syncNow(opts={}){
     if(finalized)parts.push(`${finalized} pending charge${finalized===1?'':'s'} finalized`);
     if(dropped)parts.push(`${dropped} released hold${dropped===1?'':'s'} removed`);
     if(matched)parts.push(`${matched} matched ones you already had`);
+    if(repaired)parts.push(`${repaired} card payment${repaired===1?'':'s'} moved from expenses to transfers`);
     S.lastSync=Date.now();
     S.lastSyncMsg=parts.join(' · ');
     save();

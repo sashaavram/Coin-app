@@ -362,10 +362,11 @@ function rowHTML(t,ctx){
   let top,main,sub='';
   if(t.kind==='exp'){top=t.acct;main=t.cat;sub=t.payee&&t.payee!==t.cat?t.payee:'';}
   else if(t.kind==='inc'){top=t.src+' › '+t.acct;main=t.src;sub=t.payee&&t.payee!==t.src?t.payee:'';}
-  else{top=(t.from||'Bank')+' › '+(t.to||'');main='Transfer';sub=t.note&&t.note!==t.payee?'':t.payee!=='Transfer'?t.payee:'';}
+  else{top=(t.from||'Bank')+' › '+(t.to||'Card');main=t.payee==='Card payment'?'Card payment':'Transfer';
+    sub=t.note&&t.note!==t.payee?t.note:'';} /* the bank's wording, e.g. "CHASE CREDIT CRD EPAY" */
   const v=txnSigned(t,ctx);
   const cls=t.kind==='tf'&&!(ctx&&ctx.type==='acct')?'tf':v>0?'pos':'';
-  const noteTxt=t.note&&t.note!==t.payee?t.note:'';
+  const noteTxt=t.kind!=='tf'&&t.note&&t.note!==t.payee?t.note:''; /* a transfer already shows its note on the left */
   return`<div class="trow${t.pend?' pending':''}" data-uid="${esc(t.uid)}"><div class="tdel">Delete</div><div class="tin">
     <div class="tl"><div class="ta">${esc(top)}</div><div class="tc">${esc(main)}</div>${sub?`<div class="tp">${esc(sub)}</div>`:''}</div>
     <div class="tr"><div class="tv num ${cls}">${v>0?'+':v<0?'-':''}${fmt(t.amount,t.cur)}</div>${t.pend?'<div class="tn pend">pending</div>':''}${noteTxt?`<div class="tn">${esc(noteTxt)}</div>`:''}</div>
@@ -454,7 +455,7 @@ function renderUndo(){
 /* ---------- transaction detail sheet ---------- */
 function openTxnSheet(t){
   const v=txnSigned(t);
-  const sub=t.kind==='exp'?`${t.acct} › ${t.cat}`:t.kind==='inc'?`${t.src} › ${t.acct}`:`${t.from||'Bank'} › ${t.to}`;
+  const sub=t.kind==='exp'?`${t.acct} › ${t.cat}`:t.kind==='inc'?`${t.src} › ${t.acct}`:`${t.from||'Bank'} › ${t.to||'Card'}`;
   const ov=overlay(`<div class="tsheet"><div class="grab"></div>
     <div class="tamt num ${t.kind}">${v>0?'+':v<0?'-':''}${fmt(t.amount,t.cur)}</div>
     <div class="tpay">${esc(t.payee||'')}</div>
@@ -725,7 +726,8 @@ function openSettings(){
           const last=a.lastTx?'latest transaction '+shortDate(isoDay(new Date(a.lastTx*1000))):'no new transactions';
           const bad=a.err||sd>=STALE_DAYS;
           return`<div class="srow"><div class="sl">${esc((a.org?a.org+' · ':'')+a.name)}<small class="num">${fmtS(a.balance,a.currency)}</small>
-            <small class="${bad?'bankerr':''}">${a.err?'⚠ '+esc(a.err):(bad?'⚠ ':'')+`Bank updated ${upd} · ${esc(last)}`}</small></div>
+            <small class="${bad?'bankerr':''}">${a.err?'⚠ '+esc(a.err):(bad?'⚠ ':'')+`Bank updated ${upd} · ${esc(last)}`+
+              (a.got!=null?` · sent ${a.got} transaction${a.got===1?'':'s'}`+(a.gotPending?`, ${a.gotPending} pending`:', none pending'):'')}</small></div>
           <span class="selwrap"><select data-link="${esc(id)}">${acctNames.map(n=>`<option ${S.sfLinks[id]===n?'selected':''}>${esc(n)}</option>`).join('')}</select>›</span></div>`;}).join('')}
       </div><div class="sfoot">Pick which coin each bank account feeds. Transactions already synced move with it. If a bank or card you added in SimpleFIN isn't listed here, SimpleFIN isn't sending it: check that bank on bridge.simplefin.org.</div></div>`:''}
 
